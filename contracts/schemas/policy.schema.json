@@ -1,0 +1,54 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Fet0b/anjo/contracts/schemas/policy.schema.json",
+  "title": "Policy",
+  "description": "Contrato de Política de Segurança DLP/SWG compartilhado entre C2, Agente e arquivos locais.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "version",
+    "mode",
+    "monitored_domains",
+    "bypass_tls_domains",
+    "regex_rules"
+  ],
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "description": "Referência opcional ao JSON Schema para validação em editores."
+    },
+    "version": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Versão da política (também usada como ETag na sincronização condicional)."
+    },
+    "mode": {
+      "type": "string",
+      "enum": ["block", "alert_only"],
+      "description": "Modo global da política; alert_only rebaixa todas as regras para auditoria."
+    },
+    "monitored_domains": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "description": "Domínios exatos ou curinga (*.dominio.com) inspecionados; vazio = todos fora de bypass."
+    },
+    "bypass_tls_domains": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "description": "Domínios tunelados sem decriptação TLS (precedência máxima sobre monitored_domains)."
+    },
+    "regex_rules": {
+      "type": "array",
+      "items": {
+        "$ref": "./rule.schema.json"
+      },
+      "description": "Lista de regras de detecção RE2 avaliadas contra URL, cabeçalhos e corpo."
+    }
+  }
+}
