@@ -1,0 +1,15 @@
+.git/
+bin/
+certs/
+data/
+*.db
+*.key
+*.crt
+*.pem
+.env
+.env.*
+*.out
+*.test
+*.exe
+.DS_Store
+Thumbs.db

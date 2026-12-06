@@ -1,0 +1,20 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: anjo-c2-postgres
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-anjo}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-anjo-dev-pass}
+      POSTGRES_DB: ${POSTGRES_DB:-anjo_c2}
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - anjo_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-anjo} -d ${POSTGRES_DB:-anjo_c2}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  anjo_pgdata:
