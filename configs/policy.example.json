@@ -1,0 +1,30 @@
+{
+  "version": "2026-12-06-v1",
+  "mode": "block",
+  "monitored_domains": [
+    "pastebin.com",
+    "httpbin.org",
+    "*.transfer.sh"
+  ],
+  "bypass_tls_domains": [
+    "update.microsoft.com",
+    "*.banco.com.br"
+  ],
+  "regex_rules": [
+    {
+      "id": "AWS_KEY",
+      "pattern": "AKIA[0-9A-Z]{16}",
+      "action": "block"
+    },
+    {
+      "id": "CORP_PASS",
+      "pattern": "MinhaEmpresa@[0-9]{4}",
+      "action": "alert_only"
+    },
+    {
+      "id": "PRIVATE_KEY",
+      "pattern": "-----BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY-----",
+      "action": "block"
+    }
+  ]
+}

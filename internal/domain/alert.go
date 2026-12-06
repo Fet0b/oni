@@ -1,0 +1,58 @@
+package domain
+
+import (
+	"strings"
+	"time"
+)
+
+// DecisionAction representa o veredito final da inspeção de uma requisição.
+type DecisionAction string
+
+const (
+	// DecisionAllow libera a requisição sem gerar incidente DLP.
+	DecisionAllow DecisionAction = "allow"
+	// DecisionAlertOnly libera a requisição intacta e notifica o SOC.
+	DecisionAlertOnly DecisionAction = "alert_only"
+	// DecisionBlock interrompe a requisição com HTTP 403 Forbidden e notifica o SOC.
+	DecisionBlock DecisionAction = "block"
+)
+
+// SecurityAlert representa um evento de telemetria gerado pelo motor DLP.
+// Todos os dados sensíveis já devem estar mascarados antes da criação/envio.
+type SecurityAlert struct {
+	ID            string         `json:"id"`
+	Timestamp     time.Time      `json:"timestamp"`
+	Username      string         `json:"username"`
+	Hostname      string         `json:"hostname"`
+	URL           string         `json:"url"`
+	PolicyVersion string         `json:"policy_version"`
+	RuleIDs       []string       `json:"rule_ids"`
+	Action        DecisionAction `json:"action"`
+	MaskedSnippet string         `json:"masked_snippet"`
+}
+
+// MaskSecret aplica o padrão corporativo de privacidade (FR-014):
+// exibe exclusivamente os 4 primeiros caracteres e substitui o restante por `*`;
+// valores com até 4 caracteres são totalmente substituídos por `****`.
+func MaskSecret(secret string) string {
+	// Convertendo para []rune em vez de indexar bytes diretamente (secret[:4])
+	// para não corromper caracteres UTF-8 multibyte (ex.: acentos).
+	runes := []rune(secret)
+	if len(runes) <= 4 {
+		return "****"
+	}
+	return string(runes[:4]) + strings.Repeat("*", len(runes)-4)
+}
+
+// MaskURL mascara ocorrências de segredos detectados dentro da URL (path/query)
+// antes que o alerta deixe a estação ou seja gravado no banco local.
+func MaskURL(rawURL string, secrets []string) string {
+	masked := rawURL
+	for _, secret := range secrets {
+		if secret == "" {
+			continue
+		}
+		masked = strings.ReplaceAll(masked, secret, MaskSecret(secret))
+	}
+	return masked
+}
