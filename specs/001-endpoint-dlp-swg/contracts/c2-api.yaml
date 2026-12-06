@@ -1,0 +1,262 @@
+openapi: 3.0.3
+info:
+  title: Anjo DLP/SWG Control Plane (C2) API
+  version: 1.0.0
+  description: >
+    Contrato REST do Plano de Controle (Monolito Modular).
+    Atende simultaneamente os agentes Windows (sincronização condicional de políticas e envio de alertas)
+    e o SOC / futura plataforma web (gestão de políticas e consulta de alertas).
+servers:
+  - url: http://localhost:9090
+    description: Servidor C2 local de desenvolvimento
+
+security: []
+
+components:
+  securitySchemes:
+    AgentBearerAuth:
+      type: http
+      scheme: bearer
+      description: Token estático exclusivo de agentes (leitura de política e envio de alertas).
+    AdminBearerAuth:
+      type: http
+      scheme: bearer
+      description: Token estático administrativo do SOC / plataforma web (alteração de políticas e consulta de alertas).
+
+  schemas:
+    RegexRule:
+      type: object
+      required: [id, pattern, action]
+      properties:
+        id:
+          type: string
+          example: AWS_KEY
+        pattern:
+          type: string
+          example: "AKIA[0-9A-Z]{16}"
+        action:
+          type: string
+          enum: [block, alert_only]
+
+    Policy:
+      type: object
+      required: [version, mode, monitored_domains, bypass_tls_domains, regex_rules]
+      properties:
+        version:
+          type: string
+          example: 2026-12-06-v1
+        mode:
+          type: string
+          enum: [block, alert_only]
+        monitored_domains:
+          type: array
+          items:
+            type: string
+          example: ["pastebin.com", "chatgpt.com", "*.transfer.sh"]
+        bypass_tls_domains:
+          type: array
+          items:
+            type: string
+          example: ["update.microsoft.com", "*.banco.com.br"]
+        regex_rules:
+          type: array
+          items:
+            $ref: "#/components/schemas/RegexRule"
+
+    SecurityAlert:
+      type: object
+      required: [id, timestamp, username, hostname, url, policy_version, rule_ids, action, masked_snippet]
+      properties:
+        id:
+          type: string
+          example: evt-1733458000-01
+        timestamp:
+          type: string
+          format: date-time
+        username:
+          type: string
+          description: Usuário da sessão interativa ativa (ex. CORP\joao.silva) ou SYSTEM.
+          example: "CORP\\joao.silva"
+        hostname:
+          type: string
+          example: WKS-FIN-042
+        url:
+          type: string
+          example: https://pastebin.com/api/api_post.php
+        policy_version:
+          type: string
+          example: 2026-12-06-v1
+        rule_ids:
+          type: array
+          items:
+            type: string
+          example: ["AWS_KEY"]
+        action:
+          type: string
+          enum: [block, alert_only]
+        masked_snippet:
+          type: string
+          description: 4 primeiros caracteres visíveis + restante mascarado com * (ou **** se <= 4).
+          example: "AKIA****************"
+
+    ErrorResponse:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: string
+
+paths:
+  /healthz:
+    get:
+      summary: Healthcheck do servidor C2
+      responses:
+        "200":
+          description: C2 operacional
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: ok
+                  policy_version:
+                    type: string
+
+  /api/v1/policy:
+    get:
+      summary: Obtém a política ativa a partir do cache em memória do C2
+      description: >
+        Aceita tanto AgentBearerAuth quanto AdminBearerAuth.
+        Retorna ETag igual à versão da política; quando If-None-Match corresponde à versão atual,
+        responde 304 Not Modified sem corpo.
+      security:
+        - AgentBearerAuth: []
+        - AdminBearerAuth: []
+      parameters:
+        - in: header
+          name: If-None-Match
+          required: false
+          schema:
+            type: string
+          description: Versão da política atualmente em cache no agente.
+      responses:
+        "200":
+          description: Política ativa atual
+          headers:
+            ETag:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Policy"
+        "304":
+          description: Política não alterada desde a versão informada
+        "401":
+          description: Token ausente ou inválido
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+    put:
+      summary: Atualiza a política ativa (SOC / Plataforma Web)
+      description: >
+        Valida o JSON e pré-compila todas as regexes antes de persistir e atualizar o cache write-through.
+      security:
+        - AdminBearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Policy"
+      responses:
+        "200":
+          description: Política atualizada e publicada no cache
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Policy"
+        "400":
+          description: Política inválida (ex. regex malformada ou campos obrigatórios ausentes)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          description: Token ausente ou inválido
+        "403":
+          description: Token de agente não autorizado para escrita
+
+  /api/v1/alerts:
+    post:
+      summary: Recebe um alerta de violação DLP enviado pela fila assíncrona store-and-forward do agente
+      description: >
+        Persiste o alerta de forma idempotente (chave primária `id` com `ON CONFLICT DO NOTHING`) no PostgreSQL do C2.
+        Se o alerta for inédito, dispara notificação assíncrona ao Bot do Telegram; se for reenvio duplicado de fila offline
+        após falha de rede, apenas confirma `202 Accepted` sem duplicar registro ou notificação, permitindo que o agente
+        execute `DELETE` imediato no banco local (`bbolt`).
+      security:
+        - AgentBearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SecurityAlert"
+      responses:
+        "202":
+          description: Alerta confirmado no PostgreSQL (inédito ou idempotente); agente autorizado a apagar da fila local
+        "400":
+          description: Payload de alerta inválido
+        "401":
+          description: Token ausente ou inválido
+
+    get:
+      summary: Consulta alertas centralizados no PostgreSQL para o SOC / futura plataforma web
+      security:
+        - AdminBearerAuth: []
+      parameters:
+        - in: query
+          name: limit
+          required: false
+          schema:
+            type: integer
+            default: 50
+            minimum: 1
+            maximum: 500
+        - in: query
+          name: hostname
+          required: false
+          schema:
+            type: string
+          description: Filtra alertas por nome exato da estação Windows.
+        - in: query
+          name: username
+          required: false
+          schema:
+            type: string
+          description: Filtra alertas pelo usuário da sessão (ex. CORP\joao.silva).
+        - in: query
+          name: action
+          required: false
+          schema:
+            type: string
+            enum: [block, alert_only]
+          description: Filtra alertas pela ação aplicada.
+      responses:
+        "200":
+          description: Lista de alertas mais recentes (ordem decrescente por timestamp)
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/SecurityAlert"
+        "401":
+          description: Token ausente ou inválido
+        "403":
+          description: Token sem permissão administrativa
