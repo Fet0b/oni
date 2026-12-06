@@ -2,12 +2,11 @@ services:
   postgres:
     image: postgres:16-alpine
     container_name: anjo-c2-postgres
+    restart: unless-stopped
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-anjo}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-anjo-dev-pass}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Defina POSTGRES_PASSWORD em deployments/.env}
       POSTGRES_DB: ${POSTGRES_DB:-anjo_c2}
-    ports:
-      - "127.0.0.1:5432:5432"
     volumes:
       - anjo_pgdata:/var/lib/postgresql/data
     healthcheck:
@@ -15,6 +14,46 @@ services:
       interval: 5s
       timeout: 5s
       retries: 10
+    networks:
+      - anjo_internal
+
+  anjo-c2:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    image: anjo-c2:local
+    container_name: anjo-c2
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "${C2_BIND_ADDR:-0.0.0.0}:${C2_PORT:-9090}:9090"
+    environment:
+      C2_LISTEN: ":9090"
+      DATABASE_URL: "postgres://${POSTGRES_USER:-anjo}:${POSTGRES_PASSWORD:?Defina POSTGRES_PASSWORD em deployments/.env}@postgres:5432/${POSTGRES_DB:-anjo_c2}?sslmode=disable"
+      C2_AGENT_TOKEN: "${C2_AGENT_TOKEN:?Defina C2_AGENT_TOKEN em deployments/.env}"
+      C2_ADMIN_TOKEN: "${C2_ADMIN_TOKEN:?Defina C2_ADMIN_TOKEN em deployments/.env}"
+      C2_BOOTSTRAP_POLICY: "${C2_BOOTSTRAP_POLICY:-/app/configs/policy.example.json}"
+      TELEGRAM_BOT_TOKEN: "${TELEGRAM_BOT_TOKEN:-}"
+      TELEGRAM_ALLOWED_CHAT_IDS: "${TELEGRAM_ALLOWED_CHAT_IDS:-}"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/anjo-c2", "--healthcheck"]
+      interval: 15s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
+    networks:
+      - anjo_internal
 
 volumes:
   anjo_pgdata:
+
+networks:
+  anjo_internal:
+    driver: bridge

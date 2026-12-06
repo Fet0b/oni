@@ -2,6 +2,13 @@
 bin/
 certs/
 data/
+deployments/
+docs/
+specs/
+scripts/
+.specify/
+.agents/
+*.md
 *.db
 *.key
 *.crt

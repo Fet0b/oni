@@ -7,7 +7,9 @@ import (
 	"context"
 	"errors"
 	"flag"
+	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -27,16 +29,29 @@ import (
 )
 
 func main() {
-	listenAddr := flag.String("listen", ":9090", "Endereço HTTP de escuta da API REST do C2")
+	listenAddr := flag.String("listen", envOrDefault("C2_LISTEN", ":9090"), "Endereço HTTP de escuta da API REST do C2 (ou env C2_LISTEN)")
 	dbURL := flag.String("database-url", os.Getenv("DATABASE_URL"), "DSN PostgreSQL (ou env DATABASE_URL)")
 	agentToken := flag.String("agent-token", os.Getenv("C2_AGENT_TOKEN"), "Bearer token dos agentes (ou env C2_AGENT_TOKEN)")
 	adminToken := flag.String("admin-token", os.Getenv("C2_ADMIN_TOKEN"), "Bearer token administrativo SOC (ou env C2_ADMIN_TOKEN)")
-	bootstrapPolicy := flag.String("bootstrap-policy", "configs/policy.example.json", "Política JSON inicial caso o banco esteja vazio")
+	bootstrapPolicy := flag.String("bootstrap-policy", envOrDefault("C2_BOOTSTRAP_POLICY", "configs/policy.example.json"), "Política JSON inicial caso o banco esteja vazio (ou env C2_BOOTSTRAP_POLICY)")
 	telegramToken := flag.String("telegram-token", os.Getenv("TELEGRAM_BOT_TOKEN"), "Token do Bot do Telegram (ou env TELEGRAM_BOT_TOKEN)")
 	telegramChats := flag.String("telegram-chat-ids", os.Getenv("TELEGRAM_ALLOWED_CHAT_IDS"), "Lista de chat_ids autorizados separados por vírgula")
+	healthcheck := flag.Bool("healthcheck", false, "Executa verificação local em /healthz e sai com 0 (saudável) ou 1 (falha)")
 	flag.Parse()
 
 	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
+
+	// Modo sonda para contêineres distroless (sem curl/wget/shell):
+	// avalia antes da validação de tokens/banco para permitir HEALTHCHECK autônomo.
+	if *healthcheck {
+		hcCtx, hcCancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer hcCancel()
+		if err := runHealthcheck(hcCtx, healthcheckURL(*listenAddr)); err != nil {
+			logger.Error("c2 healthcheck failed", "err", err)
+			os.Exit(1)
+		}
+		return
+	}
 
 	if strings.TrimSpace(*dbURL) == "" {
 		logger.Error("database-url (or DATABASE_URL) is required")
@@ -184,4 +199,44 @@ func parseChatIDs(raw string) ([]int64, error) {
 		ids = append(ids, id)
 	}
 	return ids, nil
+}
+
+// envOrDefault lê a variável de ambiente removendo espaços e retorna fallback quando vazia.
+func envOrDefault(key, fallback string) string {
+	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+		return v
+	}
+	return fallback
+}
+
+// healthcheckURL converte um endereço de escuta (ex.: ":9090" ou "0.0.0.0:9090")
+// para uma URL local de loopback consultável pela sonda do contêiner.
+func healthcheckURL(listenAddr string) string {
+	host, port, err := net.SplitHostPort(strings.TrimSpace(listenAddr))
+	if err != nil || strings.TrimSpace(port) == "" {
+		return "http://127.0.0.1:9090/healthz"
+	}
+	if host == "" || host == "0.0.0.0" || host == "::" {
+		host = "127.0.0.1"
+	}
+	return "http://" + net.JoinHostPort(host, port) + "/healthz"
+}
+
+// runHealthcheck executa um GET limitado por context.Context em /healthz.
+// Em Go, sempre fechamos resp.Body com defer para liberar a conexão TCP do pool.
+func runHealthcheck(ctx context.Context, targetURL string) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
+	if err != nil {
+		return fmt.Errorf("create healthcheck request: %w", err)
+	}
+	client := &http.Client{Timeout: 3 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return fmt.Errorf("request %s: %w", targetURL, err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("unexpected healthcheck status: %d", resp.StatusCode)
+	}
+	return nil
 }

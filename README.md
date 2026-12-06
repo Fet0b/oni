@@ -38,22 +38,19 @@ Assim como ferramentas de detecção de segredos inspecionam repositórios antes
 
 ## Demo / Quick Start
 
-### 1. Subir PostgreSQL + Plano de Controle (C2)
+### 1. Subir PostgreSQL + Plano de Controle (C2) com Docker Compose
 
 ```bash
-# Subir PostgreSQL 16 local (migrations aplicadas automaticamente no boot do C2)
-docker compose -f deployments/docker-compose.yml up -d postgres
+# 1. Criar arquivo de ambiente a partir do modelo (deployments/.env é ignorado pelo Git)
+cp deployments/.env.example deployments/.env
+# Edite POSTGRES_PASSWORD (URL-safe), C2_AGENT_TOKEN e C2_ADMIN_TOKEN em deployments/.env
 
-export DATABASE_URL="postgres://anjo:anjo-dev-pass@127.0.0.1:5432/anjo_c2?sslmode=disable"
-export C2_AGENT_TOKEN="agent-secret-token"
-export C2_ADMIN_TOKEN="soc-admin-token"
-# Opcional — integra Bot do Telegram SOC:
-export TELEGRAM_BOT_TOKEN="<seu-bot-token>"
-export TELEGRAM_ALLOWED_CHAT_IDS="<seu-chat-id>"
-
-./scripts/ci-local.sh
-./bin/anjo-c2 --listen :9090 --bootstrap-policy configs/policy.example.json
+# 2. Construir e subir PostgreSQL 16 (isolado na rede interna) + anjo-c2 (non-root)
+docker compose -f deployments/docker-compose.yml --env-file deployments/.env up -d --build
+docker compose -f deployments/docker-compose.yml ps
 ```
+
+*(Opcional para desenvolvimento local com `anjo-c2` rodando fora do Docker: use o override `-f deployments/docker-compose.dev.yml` para publicar `127.0.0.1:5432:5432`, rode `./scripts/ci-local.sh` e execute `./bin/anjo-c2 --listen :9090 --bootstrap-policy configs/policy.example.json`.)*
 
 ### 2. Subir o Agente conectado ao C2 com fila offline `bbolt`
 
@@ -111,6 +108,46 @@ A arquitetura separa o **Plano de Dados** (estação do usuário) do **Plano de 
 | **2. VPN Mesh (`Tailscale` / `WireGuard`)** | `anjo-c2` acessível apenas pelo IP/DNS privado da VPN (ex.: `http://anjo-c2.tailnet:9090` ou via HTTPS interno) | Homelab, pequenas equipes ou infra sem expor portas na internet |
 | **3. LAN Corporativa (On-Premise)** | Servidor interno na rede da empresa com TLS interno ou VPN corporativa para notebooks externos | Rede local corporativa tradicional |
 
+### Lab Real: Proxmox (VM Ubuntu + Docker) ↔ VM Windows
+
+Para validar o sistema distribuído em rede real (ex.: C2 rodando em contêiner numa VM Ubuntu no Proxmox e agente rodando em uma VM Windows):
+
+1. **Na VM Ubuntu (Servidor C2)**:
+   ```bash
+   git clone -b feat/phase2-c2-telemetry git@github.com:Fet0b/anjo.git
+   cd anjo
+   cp deployments/.env.example deployments/.env
+   # Defina POSTGRES_PASSWORD, C2_AGENT_TOKEN e C2_ADMIN_TOKEN em deployments/.env
+   docker compose -f deployments/docker-compose.yml --env-file deployments/.env up -d --build
+
+   # Verificar saúde e isolamento (porta 5432 não é publicada externamente)
+   curl -s http://127.0.0.1:9090/healthz
+   docker compose -f deployments/docker-compose.yml port postgres 5432 || echo "PostgreSQL isolado"
+   ```
+2. **Gerar o executável Windows (na máquina de build)**:
+   ```bash
+   CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -o bin/anjo-agent.exe ./cmd/agent
+   ```
+3. **Na VM Windows (Estação de Trabalho — PowerShell)**:
+   Copie `anjo-agent.exe` e `configs/policy.example.json` para `C:\anjo\` e inicie o agente apontando para o IP da VM Ubuntu:
+   ```powershell
+   cd C:\anjo
+   .\anjo-agent.exe --listen 127.0.0.1:8080 --state-db .\data\agent-state.db `
+     --policy .\policy.example.json --c2-url http://<IP-VM-UBUNTU>:9090 `
+     --c2-token "<C2_AGENT_TOKEN>" --sync-interval 15s `
+     --ca-cert .\certs\ca.crt --ca-key .\certs\ca.key --gen-ca
+   ```
+   *(Para testar no navegador Chrome/Edge, importe `.\certs\ca.crt` como Administrador: `Import-Certificate -FilePath .\certs\ca.crt -CertStoreLocation Cert:\LocalMachine\Root` e configure o proxy do Windows para `127.0.0.1:8080`.)*
+4. **Validar bloqueio, alerta mascarado e fila offline `bbolt` (outro PowerShell)**:
+   ```powershell
+   curl.exe -i -x http://127.0.0.1:8080 --cacert .\certs\ca.crt `
+     -X POST https://pastebin.com/api/api_post.php -d "secret=AKIAIOSFODNN7EXAMPLE"
+
+   curl.exe -s -H "Authorization: Bearer <C2_ADMIN_TOKEN>" `
+     "http://<IP-VM-UBUNTU>:9090/api/v1/alerts?action=block&limit=5"
+   ```
+   *(Para testar tolerância a quedas, rode `docker compose -f deployments/docker-compose.yml stop anjo-c2` na VM Ubuntu, repita o `curl.exe` de bloqueio e depois rode `start anjo-c2`: o agente continua bloqueando localmente e drena o alerta pendente do `bbolt` ao retornar.)*
+
 ### Checklist de Segurança para Produção
 
 1. **TLS obrigatório fora da VPN**: sempre publique `anjo-c2` atrás de HTTPS (`Caddy`/`Nginx`) para proteger os tokens Bearer e os payloads de alertas/políticas em trânsito.
@@ -162,13 +199,14 @@ CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -o bin/anjo-c2.exe ./cmd/c2
 
 | Flag / Env | Padrão | Descrição |
 |------------|--------|-----------|
-| `--listen` | `:9090` | Porta HTTP da API REST `/api/v1/*` e `/healthz` |
+| `--listen` / `C2_LISTEN` | `:9090` | Porta HTTP da API REST `/api/v1/*` e `/healthz` |
 | `--database-url` / `DATABASE_URL` | — | String de conexão PostgreSQL 16+ |
 | `--agent-token` / `C2_AGENT_TOKEN` | — | Bearer token de agentes (`GET /policy`, `POST /alerts`) |
 | `--admin-token` / `C2_ADMIN_TOKEN` | — | Bearer token administrativo (`PUT /policy`, `GET /alerts`) |
-| `--bootstrap-policy` | `configs/policy.example.json` | Política semente aplicada caso o banco esteja vazio |
+| `--bootstrap-policy` / `C2_BOOTSTRAP_POLICY` | `configs/policy.example.json` | Política semente aplicada caso o banco esteja vazio |
 | `--telegram-token` / `TELEGRAM_BOT_TOKEN` | — | Token do Bot Telegram (opcional) |
 | `--telegram-chat-ids` / `TELEGRAM_ALLOWED_CHAT_IDS` | — | *Allowlist* de `chat_id`s separados por vírgula |
+| `--healthcheck` | `false` | Sonda local em `/healthz` (sai `0` se saudável, `1` se falhar) para uso em contêineres *distroless* |
 
 ### Comandos do Bot Telegram (SOC)
 

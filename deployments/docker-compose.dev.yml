@@ -1,0 +1,8 @@
+# Override opcional para desenvolvimento local:
+# expoe PostgreSQL apenas em 127.0.0.1:5432 para testes locais (TEST_DATABASE_URL).
+# Uso:
+#   docker compose -f deployments/docker-compose.yml -f deployments/docker-compose.dev.yml --env-file deployments/.env up -d postgres
+services:
+  postgres:
+    ports:
+      - "127.0.0.1:5432:5432"
