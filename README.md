@@ -4,9 +4,9 @@
 [![Architecture](https://img.shields.io/badge/Architecture-DDD%20Modular-blue)](#arquitetura-seguran%C3%A7a-e-contribui%C3%A7%C3%A3o)
 [![Build](https://img.shields.io/badge/CGO-0%20(Pure%20Go)-brightgreen)](#instala%C3%A7%C3%A3o)
 
-**Anjo** é um agente corporativo de **Endpoint DLP (Data Loss Prevention)** e **Local Secure Web Gateway (SWG)** escrito em Go puro para estações Windows e ambientes de desenvolvimento Linux, projetado com decisão **100% local**, inspeção TLS autorizada e latência mínima no caminho crítico.
+**Anjo** é um agente corporativo de **Endpoint DLP (Data Loss Prevention)** e **Local Secure Web Gateway (SWG)** escrito em Go puro para estações Windows e ambientes Linux, projetado com decisão **100% local**, inspeção TLS autorizada, fila offline transacional (`bbolt`) e Plano de Controle centralizado (`cmd/c2`).
 
-> **Status Atual**: **Fase 1 (MVP)** concluída — Core DDD puro + Proxy HTTP/HTTPS MITM explícito (`127.0.0.1:8080`) com bypass TLS, restauração íntegra de stream (`2 MB` fail-open parcial) e mascaramento automático de segredos.
+> **Status Atual**: **Fase 2 concluída** — Core DDD + Proxy HTTP/HTTPS MITM explícito (`127.0.0.1:8080`) + Plano de Controle `cmd/c2` (API REST `/api/v1/*`, PostgreSQL + cache *write-through* `ETag`/`304`, Bot Telegram SOC) + Fila offline *store-and-forward* em `bbolt` + Contratos JSON Schema versionados.
 
 ---
 
@@ -14,46 +14,64 @@
 
 Assim como ferramentas de detecção de segredos inspecionam repositórios antes do vazamento, o **Anjo** protege a estação de trabalho na saída web (HTTP/HTTPS), interceptando credenciais, chaves privadas e padrões corporativos sensíveis em tempo real:
 
-- **Interceptação & Bypass TLS**: Atua como proxy MITM local com assinatura dinâmica de certificados via Root CA própria, preservando integralmente domínios em `bypass_tls_domains` (ex.: bancos e apps com *Certificate Pinning*) sem quebrar TLS.
+- **Interceptação & Bypass TLS**: Proxy MITM local com assinatura dinâmica de certificados via Root CA própria, preservando integralmente domínios em `bypass_tls_domains` (ex.: bancos e apps com *Certificate Pinning*) sem quebrar TLS.
 - **Inspeção Local de Alta Velocidade**: Avalia URL completa, cabeçalhos e corpo (até `2 MB` configuráveis) contra expressões regulares RE2 pré-compiladas em cache `sync.RWMutex`, sem nenhuma chamada de rede síncrona durante a navegação.
 - **Bloqueio & Integridade de Stream**: Retorna `403 Forbidden` imediato quando uma regra `block` é acionada; em fluxos permitidos ou `alert_only`, restaura 100% do `r.Body` via `io.MultiReader` entregando o payload original byte a byte ao destino.
-- **Mascaramento por Padrão**: Todo dado sensível registrado ou enviado em alertas é mascarado localmente antes de sair da estação (`4` primeiros caracteres visíveis + `*`, ou `****` se tiver até `4` caracteres).
+- **Resiliência Offline & Telemetria SOC**: Fila em dois estágios no agente (canal RAM não-bloqueante + banco embarcado `bbolt` FIFO *store-and-forward* com `DELETE` imediato pós-`202 Accepted`), sincronização condicional (`304 Not Modified`), persistência idempotente no PostgreSQL e alertas mascarados no Telegram (`4` primeiros caracteres visíveis + `*`).
 
 ---
 
 ## Demo / Quick Start
 
-Execute um teste completo local em menos de 1 minuto (gerando automaticamente a Root CA de desenvolvimento):
+### 1. Subir PostgreSQL + Plano de Controle (C2)
 
 ```bash
-# 1. Validar toda a suíte (gofmt, go vet, fronteiras DDD, testes -race e cross-build Windows)
-./scripts/ci-local.sh
+# Subir PostgreSQL 16 local (migrations aplicadas automaticamente no boot do C2)
+docker compose -f deployments/docker-compose.yml up -d postgres
 
-# 2. Subir o agente em modo proxy explícito com Root CA gerada automaticamente
+export DATABASE_URL="postgres://anjo:anjo-dev-pass@127.0.0.1:5432/anjo_c2?sslmode=disable"
+export C2_AGENT_TOKEN="agent-secret-token"
+export C2_ADMIN_TOKEN="soc-admin-token"
+# Opcional — integra Bot do Telegram SOC:
+export TELEGRAM_BOT_TOKEN="<seu-bot-token>"
+export TELEGRAM_ALLOWED_CHAT_IDS="<seu-chat-id>"
+
+./scripts/ci-local.sh
+./bin/anjo-c2 --listen :9090 --bootstrap-policy configs/policy.example.json
+```
+
+### 2. Subir o Agente conectado ao C2 com fila offline `bbolt`
+
+```bash
 ./bin/anjo-agent --listen 127.0.0.1:8080 \
-  --policy configs/policy.example.json \
+  --state-db ./data/agent-state.db \
+  --c2-url http://127.0.0.1:9090 \
+  --c2-token "agent-secret-token" \
+  --sync-interval 15s \
   --ca-cert certs/ca.crt \
   --ca-key certs/ca.key \
   --gen-ca
 ```
 
-Em outro terminal, valide os três cenários principais com `curl`:
+### 3. Validar bloqueio, restauração de stream, bypass TLS e consulta SOC
 
 ```bash
-# Cenário A — Bloqueio 403 Forbidden (regra AWS_KEY)
+# Cenário A — Bloqueio 403 Forbidden (regra AWS_KEY) + envio assíncrono ao C2/Telegram
 curl -i -x http://127.0.0.1:8080 --cacert certs/ca.crt \
   -X POST https://pastebin.com/api/api_post.php \
   -d "secret=AKIAIOSFODNN7EXAMPLE"
-# Saída esperada: HTTP/1.1 403 Forbidden + alerta local com masked_snippet=AKIA****************
 
 # Cenário B — alert_only com restauração íntegra do r.Body
 curl -i -x http://127.0.0.1:8080 --cacert certs/ca.crt \
   -X POST https://httpbin.org/post \
   -d "pass=MinhaEmpresa@2026"
-# Saída esperada: HTTP/1.1 200 OK com payload ecoado intacto + alerta masked_snippet=Minh*************
 
 # Cenário C — Bypass TLS (certificado original preservado)
 curl -v -x http://127.0.0.1:8080 https://update.microsoft.com
+
+# Cenário D — Consultar alertas centralizados no C2 (Admin Token)
+curl -s -H "Authorization: Bearer soc-admin-token" \
+  "http://127.0.0.1:9090/api/v1/alerts?action=block&limit=10"
 ```
 
 ---
@@ -66,51 +84,68 @@ curl -v -x http://127.0.0.1:8080 https://update.microsoft.com
 git clone git@github.com:Fet0b/anjo.git
 cd anjo
 CGO_ENABLED=0 go build -o bin/anjo-agent ./cmd/agent
+CGO_ENABLED=0 go build -o bin/anjo-c2 ./cmd/c2
 ```
 
 ### Cross-Compilation para Windows 64 bits (sem CGO)
 
 ```bash
 CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -o bin/anjo-agent.exe ./cmd/agent
+CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -o bin/anjo-c2.exe ./cmd/c2
 ```
 
 ---
 
 ## Uso e Comandos
 
-Consulte todas as opções disponíveis via `--help`:
-
-```bash
-./bin/anjo-agent --help
-```
+### Flags do Agente (`anjo-agent`)
 
 | Flag | Padrão | Descrição |
 |------|--------|-----------|
 | `--listen` | `127.0.0.1:8080` | Endereço TCP de escuta do proxy explícito |
-| `--policy` | `configs/policy.example.json` | Caminho do arquivo JSON de política de segurança |
+| `--policy` | `configs/policy.example.json` | Política JSON local de bootstrap/fallback |
 | `--ca-cert` | `certs/ca.crt` | Certificado público da Root CA corporativa (PEM) |
 | `--ca-key` | `certs/ca.key` | Chave privada da Root CA corporativa (PEM) |
-| `--max-body-bytes` | `2097152` (2 MB) | Limite máximo de leitura do corpo para inspeção (*fail-open* parcial acima disso) |
-| `--gen-ca` | `false` | Gera um par Root CA de desenvolvimento se os arquivos ainda não existirem |
+| `--max-body-bytes` | `2097152` (2 MB) | Limite máximo de leitura do corpo (*fail-open* parcial acima disso) |
+| `--gen-ca` | `false` | Gera um par Root CA de desenvolvimento se os arquivos não existirem |
+| `--state-db` | `data/agent-state.db` *(quando C2 ativo)* | Banco local `bbolt` (`alerts_outbox` + `policy_cache`) |
+| `--c2-url` | `env ANJO_C2_URL` | URL base do servidor C2 (vazio = modo standalone da Fase 1) |
+| `--c2-token` | `env C2_AGENT_TOKEN` | Bearer token exclusivo do agente |
+| `--sync-interval` | `60s` | Intervalo de polling condicional (`If-None-Match` → `304`) |
+| `--max-pending-alerts` | `10000` | Teto de alertas retidos em disco se o C2 ficar offline |
+
+### Flags do Plano de Controle (`anjo-c2`)
+
+| Flag / Env | Padrão | Descrição |
+|------------|--------|-----------|
+| `--listen` | `:9090` | Porta HTTP da API REST `/api/v1/*` e `/healthz` |
+| `--database-url` / `DATABASE_URL` | — | String de conexão PostgreSQL 16+ |
+| `--agent-token` / `C2_AGENT_TOKEN` | — | Bearer token de agentes (`GET /policy`, `POST /alerts`) |
+| `--admin-token` / `C2_ADMIN_TOKEN` | — | Bearer token administrativo (`PUT /policy`, `GET /alerts`) |
+| `--bootstrap-policy` | `configs/policy.example.json` | Política semente aplicada caso o banco esteja vazio |
+| `--telegram-token` / `TELEGRAM_BOT_TOKEN` | — | Token do Bot Telegram (opcional) |
+| `--telegram-chat-ids` / `TELEGRAM_ALLOWED_CHAT_IDS` | — | *Allowlist* de `chat_id`s separados por vírgula |
+
+### Comandos do Bot Telegram (SOC)
+
+Apenas `chat_id`s listados em `TELEGRAM_ALLOWED_CHAT_IDS` podem executar comandos:
+
+- `/status` — versão da política ativa, modo, contadores e total de alertas recentes
+- `/policy` — resumo da política ativa (domínios monitorados, bypass e regras)
+- `/mode <block|alert_only>` — alterna o modo global gerando nova versão
+- `/add_domain <dominio>` / `/remove_domain <dominio>` — gerencia `monitored_domains`
+- `/add_rule <id> <block|alert_only> <regex>` / `/remove_rule <id>` — gerencia regras RE2 com validação atômica
 
 ---
 
-## Configuração e Políticas
+## Configuração, Políticas e Contratos
 
-As políticas seguem um contrato JSON validado na inicialização (qualquer regex inválida rejeita a carga antes de afetar o tráfego):
-
-```json
-{
-  "version": "2026-12-06-v1",
-  "mode": "block",
-  "monitored_domains": ["pastebin.com", "httpbin.org", "*.transfer.sh"],
-  "bypass_tls_domains": ["update.microsoft.com", "*.banco.com.br"],
-  "regex_rules": [
-    { "id": "AWS_KEY", "pattern": "AKIA[0-9A-Z]{16}", "action": "block" },
-    { "id": "CORP_PASS", "pattern": "MinhaEmpresa@[0-9]{4}", "action": "alert_only" }
-  ]
-}
-```
+Os contratos formais de dados estão versionados em:
+- [policy.schema.json](contracts/schemas/policy.schema.json) — Schema JSON Draft 2020-12 da política
+- [rule.schema.json](contracts/schemas/rule.schema.json) — Schema JSON Draft 2020-12 da regra RE2
+- [security-alert.schema.json](contracts/schemas/security-alert.schema.json) — Schema JSON Draft 2020-12 do evento de alerta
+- [c2-api.yaml](specs/001-endpoint-dlp-swg/contracts/c2-api.yaml) — Especificação OpenAPI 3.0.3 da API REST do C2
+- [telegram-bot.md](specs/001-endpoint-dlp-swg/contracts/telegram-bot.md) — Formato de alertas e comandos SOC
 
 **Regras de Precedência**:
 1. `bypass_tls_domains` tem precedência máxima sobre `monitored_domains`.
@@ -136,14 +171,14 @@ flowchart LR
     UseCase -->|"block"| Block["HTTP 403 Forbidden"]
     UseCase -->|"allow / alert_only"| Forward["Encaminha Payload Original Intacto"]
     UseCase -->|"Alerta Mascarado (4 chars + *)"| MemChan["chan Non-Blocking (RAM)"]
-    MemChan --> Spool["bbolt Store-and-Forward (Fase 2: DELETE pos-202)"]
-    Sync["SyncPolicy Loop (60s)"] -->|"Lock() atomico"| PolicyCache
+    MemChan --> Spool["bbolt Store-and-Forward (DELETE pos-202)"]
+    Sync["SyncPolicy Loop"] -->|"Lock() atomico + policy_cache"| PolicyCache
   end
 
   RawTunnel --> Internet["Internet / Destinos Web"]
   Forward --> Internet
 
-  subgraph ControlPlane["Plano de Controle Centralizado (cmd/c2 - Fase 2)"]
+  subgraph ControlPlane["Plano de Controle Centralizado (cmd/c2)"]
     API["API REST (/api/v1/* + Bearer Agent/Admin)"]
     C2Cache["Cache Write-Through RAM (ETag / 304)"]
     PG[("PostgreSQL (alerts idempotente + historico policies)")]
@@ -167,21 +202,17 @@ flowchart LR
   CmdAgent["cmd/agent (Bootstrap & WinSvc)"] --> App["internal/application (Casos de Uso)"]
   CmdC2["cmd/c2 (API & Telegram)"] --> App
   App --> Domain["internal/domain (Nucleo Puro - Zero Deps Externas)"]
-  Infra["internal/infrastructure (Proxy, Cache, bbolt, Postgres, WinDivert)"] -->|"Implementa Portas"| Domain
+  Infra["internal/infrastructure (Proxy, Cache, bbolt, Postgres, c2api, Telegram)"] -->|"Implementa Portas"| Domain
   Infra -->|"Invoca Casos de Uso"| App
 ```
 
-- `internal/domain`: núcleo 100% puro (zero dependências externas e zero `net/http`).
-- `internal/application`: orquestração de casos de uso (`InspectRequestUseCase`).
-- `internal/infrastructure`: cache `sync.RWMutex`, proxy MITM + CA dinâmica, carregador JSON e resolvedores multiplataforma (e nas próximas fases: `bbolt`, `pgx/v5`, `c2api`, `telegram`, `windivert` e `winsvc`).
-
 ### Portões de Qualidade e Fluxo Git
 
-Antes de qualquer commit, execute a esteira local-first:
+Antes de qualquer commit, execute a esteira local-first (incluindo integração opcional contra PostgreSQL real com `TEST_DATABASE_URL`):
 
 ```bash
 ./scripts/ci-local.sh
 ```
 
-- **Branches**: nunca commitar direto na `main`; usar branches focadas em *kebab-case* (`feat/<slug>`, `fix/<slug>`, `001-endpoint-dlp-swg`).
-- **Commits**: seguir obrigatoriamente **Conventional Commits v1.0.0** (ex.: `feat(proxy): implement explicit MITM server with stream restoration`).
+- **Branches**: nunca commitar direto na `main`; usar branches focadas em *kebab-case* (`feat/<slug>`, `fix/<slug>`).
+- **Commits**: seguir obrigatoriamente **Conventional Commits v1.0.0**.
