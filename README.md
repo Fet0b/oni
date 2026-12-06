@@ -1,10 +1,25 @@
-# Anjo
+<div align="center">
 
-[![Go Version](https://img.shields.io/badge/Go-1.22%2B-00ADD8?logo=go)](https://go.dev/)
-[![Architecture](https://img.shields.io/badge/Architecture-DDD%20Modular-blue)](#arquitetura-seguran%C3%A7a-e-contribui%C3%A7%C3%A3o)
-[![Build](https://img.shields.io/badge/CGO-0%20(Pure%20Go)-brightgreen)](#instala%C3%A7%C3%A3o)
+![Anjo — Endpoint DLP & Local SWG](docs/assets/anjo-banner.png)
 
-**Anjo** é um agente corporativo de **Endpoint DLP (Data Loss Prevention)** e **Local Secure Web Gateway (SWG)** escrito em Go puro para estações Windows e ambientes Linux, projetado com decisão **100% local**, inspeção TLS autorizada, fila offline transacional (`bbolt`) e Plano de Controle centralizado (`cmd/c2`).
+**Agente Endpoint DLP e Local Secure Web Gateway (SWG) em Go puro com decisão 100% local, inspeção TLS autorizada, fila offline transacional (`bbolt`) e Plano de Controle centralizado.**
+
+[![Go Version](https://img.shields.io/badge/Go-1.25%2B-00ADD8?style=flat-square&logo=go)](https://go.dev/)
+[![CGO](https://img.shields.io/badge/CGO-0%20(Pure%20Go)-10B981?style=flat-square)](#instala%C3%A7%C3%A3o)
+[![Architecture](https://img.shields.io/badge/Architecture-DDD%20Modular-0EA5E9?style=flat-square)](#arquitetura-seguran%C3%A7a-e-contribui%C3%A7%C3%A3o)
+[![Status](https://img.shields.io/badge/Status-Fase%202%20Conclu%C3%ADda-22C55E?style=flat-square)](#o-que-%C3%A9-o-anjo)
+[![Tests](https://img.shields.io/badge/Tests-Race%20%2B%20E2E-6366F1?style=flat-square)](#port%C3%B5es-de-qualidade-e-fluxo-git)
+
+[O que é o Anjo?](#o-que-%C3%A9-o-anjo) •
+[Quick Start](#demo--quick-start) •
+[Deploy e Topologia](#deploy-e-topologia-de-rede) •
+[Uso e Comandos](#uso-e-comandos) •
+[Contratos](#configura%C3%A7%C3%A3o-pol%C3%ADticas-e-contratos) •
+[Arquitetura](#arquitetura-seguran%C3%A7a-e-contribui%C3%A7%C3%A3o)
+
+</div>
+
+---
 
 > **Status Atual**: **Fase 2 concluída** — Core DDD + Proxy HTTP/HTTPS MITM explícito (`127.0.0.1:8080`) + Plano de Controle `cmd/c2` (API REST `/api/v1/*`, PostgreSQL + cache *write-through* `ETag`/`304`, Bot Telegram SOC) + Fila offline *store-and-forward* em `bbolt` + Contratos JSON Schema versionados.
 
@@ -73,6 +88,35 @@ curl -v -x http://127.0.0.1:8080 https://update.microsoft.com
 curl -s -H "Authorization: Bearer soc-admin-token" \
   "http://127.0.0.1:9090/api/v1/alerts?action=block&limit=10"
 ```
+
+---
+
+## Deploy e Topologia de Rede
+
+![Topologia de Deploy do Anjo](docs/assets/anjo-topology-banner.png)
+
+**Não — você NÃO precisa manter tudo na mesma rede local (LAN).**
+
+A arquitetura separa o **Plano de Dados** (estação do usuário) do **Plano de Controle** (servidor central):
+
+- **`anjo-agent` (em cada estação)**: escuta apenas localmente em `127.0.0.1:8080` (nunca exposto para a rede externa). Toma 100% das decisões em memória e continua protegendo mesmo offline, em home-office ou sem VPN, gravando políticas e alertas pendentes no `bbolt`. Apenas ele inicia conexões de saída até o C2 (`--c2-url`).
+- **`anjo-c2` + `PostgreSQL` (servidor central)**: rodam juntos em uma única máquina/VPS (o PostgreSQL permanece privado em `127.0.0.1` ou na rede interna do Docker, sem exposição direta à internet).
+- **Bot do Telegram**: utiliza *long-polling* de saída (`GET /getUpdates` e `POST /sendMessage` sobre HTTPS), logo **não exige porta pública de entrada nem webhook** para o Telegram.
+
+### Topologias Suportadas
+
+| Cenário | Como conectar Agente → C2 | Quando usar |
+|---------|---------------------------|-------------|
+| **1. VPS / Cloud com HTTPS** | Reverse proxy TLS (`Caddy`, `Nginx` ou `Cloudflare Tunnel`) na frente de `anjo-c2` (`https://c2.suaempresa.com`) | Estações remotas / home-office sem VPN corporativa |
+| **2. VPN Mesh (`Tailscale` / `WireGuard`)** | `anjo-c2` acessível apenas pelo IP/DNS privado da VPN (ex.: `http://anjo-c2.tailnet:9090` ou via HTTPS interno) | Homelab, pequenas equipes ou infra sem expor portas na internet |
+| **3. LAN Corporativa (On-Premise)** | Servidor interno na rede da empresa com TLS interno ou VPN corporativa para notebooks externos | Rede local corporativa tradicional |
+
+### Checklist de Segurança para Produção
+
+1. **TLS obrigatório fora da VPN**: sempre publique `anjo-c2` atrás de HTTPS (`Caddy`/`Nginx`) para proteger os tokens Bearer e os payloads de alertas/políticas em trânsito.
+2. **Tokens segregados e fortes**: use segredos distintos e longos para `C2_AGENT_TOKEN` (compartilhado pelos endpoints) e `C2_ADMIN_TOKEN` (restrito ao SOC).
+3. **Isolamento de rotas administrativas**: restrinja `PUT /api/v1/policy` e `GET /api/v1/alerts` por IP/VPN do SOC no reverse proxy, deixando expostas aos agentes apenas `GET /api/v1/policy` e `POST /api/v1/alerts`.
+4. **Proteção da Root CA**: distribua apenas `ca.crt` (público) para o repositório confiável das estações e proteja `ca.key` com ACL restrita.
 
 ---
 
