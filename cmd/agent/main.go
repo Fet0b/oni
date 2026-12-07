@@ -19,14 +19,14 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/Fet0b/anjo/internal/application"
-	"github.com/Fet0b/anjo/internal/domain"
-	"github.com/Fet0b/anjo/internal/infrastructure/cache"
-	"github.com/Fet0b/anjo/internal/infrastructure/identity"
-	"github.com/Fet0b/anjo/internal/infrastructure/proxy"
-	"github.com/Fet0b/anjo/internal/infrastructure/storage"
-	"github.com/Fet0b/anjo/internal/infrastructure/telemetry"
-	"github.com/Fet0b/anjo/internal/infrastructure/windivert"
+	"github.com/Fet0b/oni/internal/application"
+	"github.com/Fet0b/oni/internal/domain"
+	"github.com/Fet0b/oni/internal/infrastructure/cache"
+	"github.com/Fet0b/oni/internal/infrastructure/identity"
+	"github.com/Fet0b/oni/internal/infrastructure/proxy"
+	"github.com/Fet0b/oni/internal/infrastructure/storage"
+	"github.com/Fet0b/oni/internal/infrastructure/telemetry"
+	"github.com/Fet0b/oni/internal/infrastructure/windivert"
 )
 
 // slogAlertDispatcher implementa domain.AlertDispatcher no modo standalone (sem C2)
@@ -94,7 +94,7 @@ func main() {
 	genCA := flag.Bool("gen-ca", false, "Gera Root CA de desenvolvimento se os arquivos não existirem")
 
 	stateDBPath := flag.String("state-db", "", "Caminho do banco embarcado bbolt (fila offline + cache de política)")
-	c2URL := flag.String("c2-url", os.Getenv("ANJO_C2_URL"), "URL base do servidor C2 (ex.: http://127.0.0.1:9090)")
+	c2URL := flag.String("c2-url", os.Getenv("ONI_C2_URL"), "URL base do servidor C2 (ex.: http://127.0.0.1:9090)")
 	c2Token := flag.String("c2-token", os.Getenv("C2_AGENT_TOKEN"), "Bearer token do agente para autenticar no C2")
 	syncInterval := flag.Duration("sync-interval", 60*time.Second, "Intervalo de sincronização condicional de política com o C2")
 	maxPendingAlerts := flag.Int("max-pending-alerts", storage.DefaultMaxPendingAlerts, "Teto de alertas retidos offline no bbolt")
@@ -149,7 +149,7 @@ func main() {
 
 	if *genCA {
 		if _, err := os.Stat(*caCertPath); errors.Is(err, os.ErrNotExist) {
-			certPEM, keyPEM, genErr := proxy.GenerateSelfSignedCA("Anjo Corporate Root CA (Dev)")
+			certPEM, keyPEM, genErr := proxy.GenerateSelfSignedCA("Oni Corporate Root CA (Dev)")
 			if genErr != nil {
 				logger.Error("failed generating dev CA", "err", genErr)
 				os.Exit(1)
@@ -274,7 +274,7 @@ func main() {
 			ReadHeaderTimeout: 15 * time.Second,
 		}
 		go func() {
-			logger.Info("anjo-agent transparent HTTP listener active", "addr", *transparentHTTPListen)
+			logger.Info("oni-agent transparent HTTP listener active", "addr", *transparentHTTPListen)
 			if err := transparentHTTPSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 				logger.Error("transparent HTTP server stopped unexpectedly", "err", err)
 				stop()
@@ -284,7 +284,7 @@ func main() {
 		bgWG.Add(1)
 		go func() {
 			defer bgWG.Done()
-			logger.Info("anjo-agent transparent HTTPS/SNI listener active", "addr", *transparentHTTPSListen)
+			logger.Info("oni-agent transparent HTTPS/SNI listener active", "addr", *transparentHTTPSListen)
 			if err := proxyHandler.ServeTransparentHTTPS(ctx, transparentTLSListener); err != nil {
 				logger.Error("transparent HTTPS server stopped unexpectedly", "err", err)
 				stop()
@@ -307,7 +307,7 @@ func main() {
 			ReadHeaderTimeout: 15 * time.Second,
 		}
 		go func() {
-			logger.Info("anjo-agent listening (explicit MITM proxy)", "addr", *listenAddr, "policy_version", initialPolicy.Version)
+			logger.Info("oni-agent listening (explicit MITM proxy)", "addr", *listenAddr, "policy_version", initialPolicy.Version)
 			if err := explicitSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 				logger.Error("proxy server stopped unexpectedly", "err", err)
 				stop()

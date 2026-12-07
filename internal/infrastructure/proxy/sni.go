@@ -9,7 +9,7 @@ import (
 	"net"
 	"time"
 
-	"github.com/Fet0b/anjo/internal/domain"
+	"github.com/Fet0b/oni/internal/domain"
 )
 
 const (

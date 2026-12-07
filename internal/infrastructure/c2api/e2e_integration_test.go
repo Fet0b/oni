@@ -16,14 +16,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Fet0b/anjo/internal/application"
-	"github.com/Fet0b/anjo/internal/domain"
-	"github.com/Fet0b/anjo/internal/infrastructure/c2api"
-	"github.com/Fet0b/anjo/internal/infrastructure/cache"
-	"github.com/Fet0b/anjo/internal/infrastructure/proxy"
-	"github.com/Fet0b/anjo/internal/infrastructure/storage"
-	"github.com/Fet0b/anjo/internal/infrastructure/telegram"
-	"github.com/Fet0b/anjo/internal/infrastructure/telemetry"
+	"github.com/Fet0b/oni/internal/application"
+	"github.com/Fet0b/oni/internal/domain"
+	"github.com/Fet0b/oni/internal/infrastructure/c2api"
+	"github.com/Fet0b/oni/internal/infrastructure/cache"
+	"github.com/Fet0b/oni/internal/infrastructure/proxy"
+	"github.com/Fet0b/oni/internal/infrastructure/storage"
+	"github.com/Fet0b/oni/internal/infrastructure/telegram"
+	"github.com/Fet0b/oni/internal/infrastructure/telemetry"
 )
 
 type e2eAlertStore struct {
@@ -152,7 +152,7 @@ func TestPhase2EndToEndMITMToBBoltToC2AndTelegram(t *testing.T) {
 	}))
 	defer upstream.Close()
 
-	caCertPEM, caKeyPEM, _ := proxy.GenerateSelfSignedCA("Anjo E2E CA")
+	caCertPEM, caKeyPEM, _ := proxy.GenerateSelfSignedCA("Oni E2E CA")
 	ca, _ := proxy.NewCertAuthority(caCertPEM, caKeyPEM)
 	proxyPool := x509.NewCertPool()
 	proxyPool.AddCert(ca.RootCert())

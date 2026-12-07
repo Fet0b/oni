@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/Fet0b/anjo/internal/domain"
+	"github.com/Fet0b/oni/internal/domain"
 )
 
 // policyDTO desacopla o formato de serialização JSON das structs internas do domínio.

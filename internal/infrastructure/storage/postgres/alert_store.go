@@ -8,7 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/Fet0b/anjo/internal/domain"
+	"github.com/Fet0b/oni/internal/domain"
 )
 
 // AlertStore implementa domain.AlertStore sobre PostgreSQL com ingestão idempotente.

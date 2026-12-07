@@ -16,8 +16,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Fet0b/anjo/internal/application"
-	"github.com/Fet0b/anjo/internal/domain"
+	"github.com/Fet0b/oni/internal/application"
+	"github.com/Fet0b/oni/internal/domain"
 )
 
 // DefaultMaxInspectBytes define o limite padrão de 2 MB para inspeção de corpo (FR-020).

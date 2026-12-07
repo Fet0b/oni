@@ -6,7 +6,7 @@ import (
 	"errors"
 	"sync"
 
-	"github.com/Fet0b/anjo/internal/domain"
+	"github.com/Fet0b/oni/internal/domain"
 )
 
 // MemoryPolicyRepository mantém a política ativa em RAM protegida por sync.RWMutex.

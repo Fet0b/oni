@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://github.com/Fet0b/anjo/contracts/schemas/rule.schema.json",
+  "$id": "https://github.com/Fet0b/oni/contracts/schemas/rule.schema.json",
   "title": "RegexRule",
   "description": "Regra de detecção DLP baseada em expressão regular RE2 pré-compilada.",
   "type": "object",

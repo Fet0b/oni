@@ -6,7 +6,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Fet0b/anjo/internal/domain"
+	"github.com/Fet0b/oni/internal/domain"
 )
 
 // DispatcherConfig configura a fila de telemetria em dois estágios do agente:

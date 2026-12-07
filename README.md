@@ -24,13 +24,11 @@
 
 | Componente | Papel no Sistema | Stack / Contrato |
 |------------|------------------|------------------|
-| **`cmd/agent`** (`anjo-agent`) | Data Plane local na estação (decisão 100% em RAM) | Go puro (`CGO_ENABLED=0`), `sync.RWMutex`, RE2 pré-compiladas, Root CA dinâmica |
+| **`cmd/agent`** (`oni-agent`) | Data Plane local na estação (decisão 100% em RAM) | Go puro (`CGO_ENABLED=0`), `sync.RWMutex`, RE2 pré-compiladas, Root CA dinâmica |
 | **Motor MITM (`proxy`)** | Inspeção HTTP/HTTPS, restauração de `r.Body` (até `2 MB` via `io.MultiReader`) e `403` adaptativo | `net/http` + `bufio` + `crypto/tls` + negociação `Accept` (HTML/texto) |
 | **Driver Transparente (`windivert`)** | DNAT/SNAT portas `80`/`443` no Windows sem proxy no navegador | `WinDivert.dll` via `windows.NewLazyDLL`, `LAYER_FLOW` (PID guard) + Fail-Open |
 | **Outbox Offline (`storage`)** | Persistência resiliente de alertas e cache da última política válida | `go.etcd.io/bbolt` FIFO *store-and-forward* (`DELETE` pós-`202 Accepted`) |
-| **`cmd/c2`** (`anjo-c2`) | Control Plane centralizado, API REST, Console Web e Bot Telegram | PostgreSQL 16 (`pgx/v5`), cache write-through `ETag`/`304`, SPA `//go:embed` |
-
-> **Nota de compatibilidade**: A identidade visual da interface e documentação adota o nome **Oni**, preservando o módulo Go (`github.com/Fet0b/anjo`), os nomes dos binários (`anjo-agent`, `anjo-c2`) e as variáveis de ambiente (`ANJO_C2_URL`, `C2_*`).
+| **`cmd/c2`** (`oni-c2`) | Control Plane centralizado, API REST, Console Web e Bot Telegram | PostgreSQL 16 (`pgx/v5`), cache write-through `ETag`/`304`, SPA `//go:embed` |
 
 ---
 
@@ -103,8 +101,8 @@ curl -s -H "Authorization: Bearer soc-admin-token" \
 
 | Topologia | Ligação Endpoint → Control Plane | Observações de Segurança |
 |-----------|----------------------------------|--------------------------|
-| **VPS / Cloud HTTPS** | Reverse proxy TLS (`Caddy`/`Nginx`/`Cloudflare Tunnel`) na frente de `anjo-c2` | Obrigatório fora de VPN para proteger Bearer tokens em trânsito |
-| **VPN Mesh (`Tailscale` / `WireGuard`)** | `anjo-c2` acessível apenas via IP/DNS privado da malha VPN | Ideal para homelab e equipes distribuídas sem expor portas públicas |
+| **VPS / Cloud HTTPS** | Reverse proxy TLS (`Caddy`/`Nginx`/`Cloudflare Tunnel`) na frente de `oni-c2` | Obrigatório fora de VPN para proteger Bearer tokens em trânsito |
+| **VPN Mesh (`Tailscale` / `WireGuard`)** | `oni-c2` acessível apenas via IP/DNS privado da malha VPN | Ideal para homelab e equipes distribuídas sem expor portas públicas |
 | **LAN Corporativa** | Servidor interno + PostgreSQL isolado na rede privada do Docker | Console do Control Plane pode rodar isolado em `--web-listen 127.0.0.1:9091` |
 
 ---
@@ -167,15 +165,15 @@ flowchart LR
 
 ```bash
 # Build local (Linux / macOS)
-CGO_ENABLED=0 go build -o bin/anjo-agent ./cmd/agent
-CGO_ENABLED=0 go build -o bin/anjo-c2 ./cmd/c2
+CGO_ENABLED=0 go build -o bin/oni-agent ./cmd/agent
+CGO_ENABLED=0 go build -o bin/oni-c2 ./cmd/c2
 
 # Cross-compilation Linux -> Windows 64 bits (zero CGO)
-CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -o bin/anjo-agent.exe ./cmd/agent
-CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -o bin/anjo-c2.exe ./cmd/c2
+CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -o bin/oni-agent.exe ./cmd/agent
+CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -o bin/oni-c2.exe ./cmd/c2
 ```
 
-#### Subir Control Plane (`anjo-c2` + PostgreSQL)
+#### Subir Control Plane (`oni-c2` + PostgreSQL)
 
 ```bash
 cp deployments/.env.example deployments/.env
@@ -188,7 +186,7 @@ docker compose -f deployments/docker-compose.yml ps
 
 ```bash
 # Linux / macOS / Windows (Proxy Explícito)
-./bin/anjo-agent --listen 127.0.0.1:8080 \
+./bin/oni-agent --listen 127.0.0.1:8080 \
   --state-db ./data/agent-state.db \
   --c2-url http://127.0.0.1:9090 \
   --c2-token "agent-secret-token" \
@@ -198,7 +196,7 @@ docker compose -f deployments/docker-compose.yml ps
 
 ```powershell
 # Windows como Administrador (Transparente via WinDivert 2.2+ sem configurar proxy)
-.\anjo-agent.exe --transparent `
+.\oni-agent.exe --transparent `
   --state-db .\data\agent-state.db `
   --policy .\policy.example.json `
   --c2-url http://<IP-C2>:9090 `
@@ -206,7 +204,7 @@ docker compose -f deployments/docker-compose.yml ps
   --ca-cert .\certs\ca.crt --ca-key .\certs\ca.key --gen-ca
 ```
 
-### Flags de `anjo-agent`
+### Flags de `oni-agent`
 
 | Flag | Padrão | Descrição |
 |------|--------|-----------|
@@ -217,7 +215,7 @@ docker compose -f deployments/docker-compose.yml ps
 | `--max-body-bytes` | `2097152` (2 MB) | Limite de leitura de corpo (*fail-open* parcial acima disso) |
 | `--gen-ca` | `false` | Gera par Root CA de desenvolvimento se os arquivos não existirem |
 | `--state-db` | `data/agent-state.db` *(com Control Plane ativo)* | Banco embarcado `bbolt` (`alerts_outbox` + `policy_cache`) |
-| `--c2-url` | `env ANJO_C2_URL` | URL base do Control Plane (vazio = modo standalone) |
+| `--c2-url` | `env ONI_C2_URL` | URL base do Control Plane (vazio = modo standalone) |
 | `--c2-token` | `env C2_AGENT_TOKEN` | Bearer token do agente |
 | `--sync-interval` | `60s` | Intervalo de polling condicional (`If-None-Match` → `304`) |
 | `--max-pending-alerts` | `10000` | Teto de alertas retidos em disco offline |
@@ -225,7 +223,7 @@ docker compose -f deployments/docker-compose.yml ps
 | `--transparent-http-listen` | `0.0.0.0:18080` | Listener transparente HTTP local (porta 80) |
 | `--transparent-https-listen` | `0.0.0.0:18443` | Listener transparente HTTPS/SNI local (porta 443) |
 
-### Flags de `anjo-c2`
+### Flags de `oni-c2`
 
 | Flag / Env | Padrão | Descrição |
 |------------|--------|-----------|

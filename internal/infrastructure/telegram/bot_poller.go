@@ -7,8 +7,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Fet0b/anjo/internal/application"
-	"github.com/Fet0b/anjo/internal/domain"
+	"github.com/Fet0b/oni/internal/application"
+	"github.com/Fet0b/oni/internal/domain"
 )
 
 // BotPoller recebe comandos administrativos do SOC via Telegram long-polling
@@ -118,7 +118,7 @@ func (b *BotPoller) HandleCommand(ctx context.Context, chatID int64, rawText str
 			}
 		}
 		return fmt.Sprintf(
-			"Anjo C2 Status\nVersão: %s\nModo: %s\nDomínios monitorados: %d\nBypass TLS: %d\nRegras regex: %d\nAlertas recentes (<=500): %d",
+			"Oni Control Plane Status\nVersão: %s\nModo: %s\nDomínios monitorados: %d\nBypass TLS: %d\nRegras regex: %d\nAlertas recentes (<=500): %d",
 			p.Version, p.Mode, len(p.MonitoredDomains), len(p.BypassTLSDomains), len(p.RegexRules), alertCount,
 		), true
 

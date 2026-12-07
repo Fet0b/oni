@@ -10,9 +10,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Fet0b/anjo/internal/application"
-	"github.com/Fet0b/anjo/internal/domain"
-	"github.com/Fet0b/anjo/internal/infrastructure/cache"
+	"github.com/Fet0b/oni/internal/application"
+	"github.com/Fet0b/oni/internal/domain"
+	"github.com/Fet0b/oni/internal/infrastructure/cache"
 )
 
 func TestBlockPageContentNegotiationAndXSS(t *testing.T) {

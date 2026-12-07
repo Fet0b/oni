@@ -20,7 +20,7 @@ import {
   validatePolicyStructure,
 } from "/assets/policy-logic.js";
 
-const SESSION_KEY = "anjo_c2_admin_token";
+const SESSION_KEY = "oni_cp_admin_token";
 
 const state = {
   token: "",

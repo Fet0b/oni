@@ -20,7 +20,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Fet0b/anjo/internal/domain"
+	"github.com/Fet0b/oni/internal/domain"
 )
 
 // CertAuthority carrega uma Root CA corporativa e assina certificados de servidor
@@ -89,7 +89,7 @@ func GenerateSelfSignedCA(commonName string) (certPEM, keyPEM []byte, err error)
 		SerialNumber: serial,
 		Subject: pkix.Name{
 			CommonName:   commonName,
-			Organization: []string{"Anjo Endpoint DLP"},
+			Organization: []string{"Oni Endpoint DLP"},
 		},
 		NotBefore:             now.Add(-1 * time.Hour),
 		NotAfter:              now.Add(3650 * 24 * time.Hour),

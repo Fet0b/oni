@@ -8,25 +8,25 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Fet0b/anjo/internal/application"
-	"github.com/Fet0b/anjo/internal/domain"
-	"github.com/Fet0b/anjo/internal/infrastructure/c2api"
-	"github.com/Fet0b/anjo/internal/infrastructure/c2web"
-	"github.com/Fet0b/anjo/internal/infrastructure/cache"
+	"github.com/Fet0b/oni/internal/application"
+	"github.com/Fet0b/oni/internal/domain"
+	"github.com/Fet0b/oni/internal/infrastructure/c2api"
+	"github.com/Fet0b/oni/internal/infrastructure/c2web"
+	"github.com/Fet0b/oni/internal/infrastructure/cache"
 )
 
 func TestEnvOrDefault(t *testing.T) {
 	t.Run("returns trimmed env value when set", func(t *testing.T) {
-		t.Setenv("ANJO_TEST_ENV_VAR", "  /app/custom.json  ")
-		got := envOrDefault("ANJO_TEST_ENV_VAR", "default.json")
+		t.Setenv("ONI_TEST_ENV_VAR", "  /app/custom.json  ")
+		got := envOrDefault("ONI_TEST_ENV_VAR", "default.json")
 		if got != "/app/custom.json" {
 			t.Fatalf("expected /app/custom.json, got %q", got)
 		}
 	})
 
 	t.Run("returns fallback when empty or whitespace", func(t *testing.T) {
-		t.Setenv("ANJO_TEST_ENV_VAR", "   ")
-		got := envOrDefault("ANJO_TEST_ENV_VAR", ":9090")
+		t.Setenv("ONI_TEST_ENV_VAR", "   ")
+		got := envOrDefault("ONI_TEST_ENV_VAR", ":9090")
 		if got != ":9090" {
 			t.Fatalf("expected :9090, got %q", got)
 		}
@@ -136,8 +136,8 @@ func TestEnvBoolOrDefault(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv("ANJO_TEST_BOOL_ENV", tc.envVal)
-			got := envBoolOrDefault("ANJO_TEST_BOOL_ENV", tc.fallback)
+			t.Setenv("ONI_TEST_BOOL_ENV", tc.envVal)
+			got := envBoolOrDefault("ONI_TEST_BOOL_ENV", tc.fallback)
 			if got != tc.want {
 				t.Fatalf("envBoolOrDefault(%q, %v) = %v, want %v", tc.envVal, tc.fallback, got, tc.want)
 			}

@@ -12,8 +12,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Fet0b/anjo/internal/domain"
-	"github.com/Fet0b/anjo/internal/infrastructure/storage"
+	"github.com/Fet0b/oni/internal/domain"
+	"github.com/Fet0b/oni/internal/infrastructure/storage"
 )
 
 // C2Client implementa domain.PolicyFetcher e domain.AlertSink falando com a API REST do C2.
