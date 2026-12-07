@@ -210,9 +210,9 @@ export function suggestNextVersion(currentVersion) {
   const now = new Date();
   const pad = (n) => String(n).padStart(2, "0");
   const stamp = `${now.getUTCFullYear()}${pad(now.getUTCMonth() + 1)}${pad(now.getUTCDate())}T${pad(now.getUTCHours())}${pad(now.getUTCMinutes())}${pad(now.getUTCSeconds())}Z`;
-  let candidate = `${stamp}-soc`;
+  let candidate = `${stamp}-c2`;
   if (candidate === currentVersion) {
-    candidate = `${stamp}-soc-2`;
+    candidate = `${stamp}-c2-2`;
   }
   return candidate;
 }

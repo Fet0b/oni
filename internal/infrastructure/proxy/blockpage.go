@@ -184,7 +184,7 @@ func renderBlockPageHTML(ruleID, host string) string {
       <dd class="host-val">%s</dd>
     </dl>
     <p class="note">
-      Se você acredita que este bloqueio é um falso positivo, entre em contato com a equipe do SOC informando o identificador da regra acima.
+      Se você acredita que este bloqueio é um falso positivo, entre em contato com o administrador do C2 informando o identificador da regra acima.
     </p>
   </main>
 </body>

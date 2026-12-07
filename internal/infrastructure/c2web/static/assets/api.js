@@ -68,7 +68,7 @@ export async function validateAdminToken(token) {
       ok: false,
       status: 403,
       message:
-        "Token de agente não possui permissão administrativa no SOC. Informe o C2_ADMIN_TOKEN.",
+        "Token de agente não possui permissão administrativa no C2. Informe o C2_ADMIN_TOKEN.",
     };
   }
   return {

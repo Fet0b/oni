@@ -163,7 +163,7 @@ function handleAuthErrorIfApplicable(err) {
   if (err && (err.status === 401 || err.status === 403)) {
     const msg =
       err.status === 403
-        ? "Credencial sem permissão administrativa do SOC. Informe o C2_ADMIN_TOKEN."
+        ? "Credencial sem permissão administrativa no C2. Informe o C2_ADMIN_TOKEN."
         : "Sessão expirada ou credencial administrativa recusada pelo C2. Autentique-se novamente.";
     logout(msg);
     return true;
@@ -178,7 +178,7 @@ async function handleLoginSubmit(event) {
   const token = input.value.trim();
 
   if (!token) {
-    setBanner($("login-error"), "danger", "Informe a credencial administrativa do SOC.");
+    setBanner($("login-error"), "danger", "Informe a credencial administrativa do C2.");
     return;
   }
 
@@ -735,7 +735,7 @@ function handleRunSimulation() {
   } else if (result.finalAction === "block") {
     verdictLine.appendChild(el("span", "badge badge-danger", "block (HTTP 403 Forbidden)"));
   } else if (result.finalAction === "alert_only") {
-    verdictLine.appendChild(el("span", "badge badge-warn", "alert_only (envio intacto + alerta SOC)"));
+    verdictLine.appendChild(el("span", "badge badge-warn", "alert_only (envio intacto + alerta C2)"));
   } else {
     verdictLine.appendChild(el("span", "badge badge-ok", "allow (nenhuma regra acionada)"));
   }
