@@ -1,0 +1,452 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Anjo C2 — Console Administrativo SOC</title>
+  <link rel="stylesheet" href="/assets/styles.css">
+</head>
+<body>
+  <div id="app-shell">
+    <!-- TELA DE AUTENTICAÇÃO (US1) -->
+    <main id="login-view" class="auth-layout">
+      <section class="auth-card" aria-labelledby="login-title">
+        <div class="brand-header">
+          <div class="brand-badge" aria-hidden="true">A</div>
+          <div>
+            <h1 id="login-title">Anjo C2 — Console SOC</h1>
+            <p class="muted">Plano de Controle Centralizado DLP / SWG</p>
+          </div>
+        </div>
+
+        <div class="health-pill-row">
+          <span>Status do C2:</span>
+          <span id="login-health-badge" class="badge badge-neutral">Verificando...</span>
+          <span id="login-health-version" class="mono muted"></span>
+          <button id="login-health-refresh" type="button" class="btn btn-ghost btn-sm">Verificar</button>
+        </div>
+
+        <form id="login-form" class="stack-md" autocomplete="off">
+          <div class="field">
+            <label for="admin-token-input">Credencial Administrativa do SOC (<code>C2_ADMIN_TOKEN</code>)</label>
+            <div class="input-with-action">
+              <input
+                id="admin-token-input"
+                type="password"
+                name="admin_token"
+                required
+                placeholder="Informe o Bearer token administrativo"
+                autocomplete="current-password"
+              >
+              <button id="toggle-token-visibility" type="button" class="btn btn-ghost btn-sm">Mostrar</button>
+            </div>
+            <p class="field-hint">
+              A credencial é mantida apenas nesta aba do navegador e encerrada ao sair ou fechar a aba.
+              Tokens exclusivos de agentes (<code>C2_AGENT_TOKEN</code>) são recusados.
+            </p>
+          </div>
+
+          <div id="login-error" class="alert-banner alert-danger hidden" role="alert"></div>
+
+          <button id="login-submit-btn" type="submit" class="btn btn-primary btn-block">
+            Entrar no Console SOC
+          </button>
+        </form>
+      </section>
+    </main>
+
+    <!-- WORKSPACE AUTENTICADO (US1-US4) -->
+    <div id="workspace-view" class="workspace hidden">
+      <header class="topbar">
+        <div class="topbar-left">
+          <div class="brand-badge sm" aria-hidden="true">A</div>
+          <div>
+            <strong class="topbar-title">Anjo C2</strong>
+            <span class="topbar-sub">Console SOC</span>
+          </div>
+          <nav class="nav-tabs" aria-label="Navegação principal">
+            <button type="button" class="nav-tab active" data-tab="overview">Visão Geral</button>
+            <button type="button" class="nav-tab" data-tab="alerts">Alertas</button>
+            <button type="button" class="nav-tab" data-tab="policy">Política</button>
+          </nav>
+        </div>
+
+        <div class="topbar-right">
+          <div class="status-group" title="Estado em tempo real do servidor C2">
+            <span id="top-health-badge" class="badge badge-neutral">C2: ...</span>
+            <span id="top-policy-version" class="mono muted"></span>
+          </div>
+          <button id="global-refresh-btn" type="button" class="btn btn-ghost btn-sm">Atualizar</button>
+          <button id="logout-btn" type="button" class="btn btn-outline btn-sm">Sair</button>
+        </div>
+      </header>
+
+      <div id="global-banner" class="global-banner hidden" role="status"></div>
+
+      <main class="main-content">
+        <!-- ABA 1: VISÃO GERAL (US1) -->
+        <section id="view-overview" class="tab-panel">
+          <div class="section-header">
+            <div>
+              <h2>Visão Geral Operacional</h2>
+              <p class="muted">Resumo da política ativa em memória e dos eventos DLP mais recentes no C2.</p>
+            </div>
+            <div class="actions-row">
+              <button type="button" class="btn btn-outline btn-sm" data-goto="alerts">Investigar Alertas</button>
+              <button type="button" class="btn btn-primary btn-sm" data-goto="policy">Gerenciar Política</button>
+            </div>
+          </div>
+
+          <div class="kpi-grid">
+            <article class="kpi-card">
+              <span class="kpi-label">Estado do C2</span>
+              <strong id="kpi-c2-status" class="kpi-value">—</strong>
+              <span id="kpi-c2-checked" class="kpi-sub muted">Aguardando verificação</span>
+            </article>
+            <article class="kpi-card">
+              <span class="kpi-label">Política Ativa</span>
+              <strong id="kpi-policy-version" class="kpi-value mono">—</strong>
+              <span id="kpi-policy-mode" class="kpi-sub">Modo: —</span>
+            </article>
+            <article class="kpi-card">
+              <span class="kpi-label">Escopo de Domínios</span>
+              <strong id="kpi-domains-total" class="kpi-value">—</strong>
+              <span id="kpi-domains-breakdown" class="kpi-sub muted">—</span>
+            </article>
+            <article class="kpi-card">
+              <span class="kpi-label">Regras de Detecção</span>
+              <strong id="kpi-rules-total" class="kpi-value">—</strong>
+              <span id="kpi-rules-breakdown" class="kpi-sub muted">—</span>
+            </article>
+            <article class="kpi-card">
+              <span class="kpi-label">Alertas Recentes (últimos 50)</span>
+              <strong id="kpi-alerts-total" class="kpi-value">—</strong>
+              <span id="kpi-alerts-breakdown" class="kpi-sub muted">—</span>
+            </article>
+          </div>
+
+          <section class="card">
+            <div class="card-header">
+              <h3>Últimos Incidentes Registrados</h3>
+              <button type="button" class="btn btn-ghost btn-sm" data-goto="alerts">Ver todos</button>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Data/Hora</th>
+                    <th>Ação</th>
+                    <th>Usuário</th>
+                    <th>Estação</th>
+                    <th>Regras</th>
+                    <th>Trecho Mascarado</th>
+                  </tr>
+                </thead>
+                <tbody id="overview-alerts-tbody"></tbody>
+              </table>
+            </div>
+            <p id="overview-alerts-empty" class="empty-state hidden">Nenhum alerta recente registrado no C2.</p>
+          </section>
+        </section>
+
+        <!-- ABA 2: ALERTAS (US2) -->
+        <section id="view-alerts" class="tab-panel hidden">
+          <div class="section-header">
+            <div>
+              <h2>Alertas de Segurança DLP</h2>
+              <p class="muted">Consulta centralizada com filtros da API do C2, busca instantânea local e exportação segura.</p>
+            </div>
+            <div class="actions-row">
+              <label class="inline-toggle">
+                <input id="alerts-autorefresh-toggle" type="checkbox">
+                <span>Atualização automática</span>
+              </label>
+              <select id="alerts-autorefresh-interval" aria-label="Intervalo de atualização automática">
+                <option value="10">10s</option>
+                <option value="30" selected>30s</option>
+                <option value="60">60s</option>
+              </select>
+              <button id="alerts-refresh-btn" type="button" class="btn btn-primary btn-sm">Atualizar Agora</button>
+            </div>
+          </div>
+
+          <section class="card">
+            <form id="alerts-filter-form" class="filter-grid">
+              <div class="field">
+                <label for="filter-hostname">Estação (<code>hostname</code> exato)</label>
+                <input id="filter-hostname" type="text" placeholder="Ex.: WKS-FIN-042">
+              </div>
+              <div class="field">
+                <label for="filter-username">Usuário (<code>username</code> exato)</label>
+                <input id="filter-username" type="text" placeholder="Ex.: CORP\joao.silva">
+              </div>
+              <div class="field">
+                <label for="filter-action">Ação</label>
+                <select id="filter-action">
+                  <option value="">Todas (block e alert_only)</option>
+                  <option value="block">block (Bloqueio 403)</option>
+                  <option value="alert_only">alert_only (Somente Alerta)</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="filter-limit">Limite (1–500)</label>
+                <input id="filter-limit" type="number" min="1" max="500" value="50">
+              </div>
+              <div class="filter-actions">
+                <button type="submit" class="btn btn-primary btn-sm">Consultar API</button>
+                <button id="filter-clear-btn" type="button" class="btn btn-ghost btn-sm">Limpar Filtros</button>
+              </div>
+            </form>
+
+            <div class="local-toolbar">
+              <div class="field grow">
+                <label for="alerts-local-search">Busca textual local nos resultados carregados</label>
+                <input
+                  id="alerts-local-search"
+                  type="search"
+                  placeholder="Filtrar por URL parcial, regra (AWS_KEY), versão da política ou trecho..."
+                >
+              </div>
+              <div class="export-group">
+                <span id="alerts-count-label" class="muted">0 alertas</span>
+                <button id="export-csv-btn" type="button" class="btn btn-outline btn-sm">Exportar CSV</button>
+                <button id="export-json-btn" type="button" class="btn btn-outline btn-sm">Exportar JSON</button>
+              </div>
+            </div>
+
+            <div id="alerts-error-banner" class="alert-banner alert-danger hidden" role="alert"></div>
+
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Data/Hora</th>
+                    <th>Ação</th>
+                    <th>Usuário</th>
+                    <th>Estação</th>
+                    <th>URL de Destino</th>
+                    <th>Regras</th>
+                    <th>Política</th>
+                    <th>Trecho Mascarado</th>
+                    <th>Detalhes</th>
+                  </tr>
+                </thead>
+                <tbody id="alerts-tbody"></tbody>
+              </table>
+            </div>
+            <div id="alerts-empty-state" class="empty-state hidden"></div>
+          </section>
+        </section>
+
+        <!-- ABA 3: POLÍTICA DE SEGURANÇA (US3 & US4) -->
+        <section id="view-policy" class="tab-panel hidden">
+          <div class="section-header">
+            <div>
+              <h2>Gestão da Política de Segurança</h2>
+              <p class="muted">Edite em rascunho, simule o impacto localmente e publique atomicamente no C2.</p>
+            </div>
+            <div class="actions-row">
+              <span id="policy-dirty-badge" class="badge badge-neutral">Sincronizada</span>
+              <button id="policy-reload-btn" type="button" class="btn btn-ghost btn-sm">Recarregar do C2</button>
+              <button id="policy-discard-btn" type="button" class="btn btn-outline btn-sm" disabled>Descartar Rascunho</button>
+              <button id="policy-publish-btn" type="button" class="btn btn-primary btn-sm">Publicar Política</button>
+            </div>
+          </div>
+
+          <div id="policy-feedback-banner" class="alert-banner hidden" role="alert"></div>
+          <div id="policy-mode-warning" class="alert-banner alert-warn hidden" role="status">
+            <strong>Atenção — Modo global <code>alert_only</code>:</strong> nenhuma requisição será bloqueada nas estações; todas as violações gerarão apenas alertas de auditoria.
+          </div>
+          <div id="policy-overlap-warning" class="alert-banner alert-warn hidden" role="status"></div>
+
+          <div class="policy-grid">
+            <!-- Identificação & Modo Global -->
+            <section class="card">
+              <h3>Versão e Modo Global</h3>
+              <div class="stack-md">
+                <div class="field">
+                  <label for="policy-version-input">Identificador da Versão (<code>version</code>)</label>
+                  <div class="input-with-action">
+                    <input id="policy-version-input" type="text" placeholder="Ex.: 2026-12-07-v2">
+                    <button id="policy-suggest-version-btn" type="button" class="btn btn-ghost btn-sm">Sugerir Nova</button>
+                  </div>
+                  <p class="field-hint">Os agentes usam a mudança de versão para detectar atualizações no ciclo de sincronização.</p>
+                </div>
+
+                <div class="field">
+                  <label for="policy-mode-select">Modo Global (<code>mode</code>)</label>
+                  <select id="policy-mode-select">
+                    <option value="block">block — Respeita a ação individual de cada regra</option>
+                    <option value="alert_only">alert_only — Auditoria (rebaixa todas as regras para somente alerta)</option>
+                  </select>
+                </div>
+              </div>
+            </section>
+
+            <!-- Bypass TLS -->
+            <section class="card">
+              <div class="card-header">
+                <h3>Domínios em Bypass TLS (<code>bypass_tls_domains</code>)</h3>
+                <span class="badge badge-info">Precedência Máxima</span>
+              </div>
+              <p class="field-hint">Conexões HTTPS são tuneladas sem decriptação TLS (ideal para bancos ou apps com Certificate Pinning).</p>
+              <form id="bypass-add-form" class="inline-form">
+                <input id="bypass-domain-input" type="text" placeholder="Ex.: update.microsoft.com ou *.banco.com.br">
+                <button type="submit" class="btn btn-outline btn-sm">Adicionar</button>
+              </form>
+              <ul id="bypass-domains-list" class="chip-list"></ul>
+              <p id="bypass-empty" class="muted small hidden">Nenhum domínio em bypass TLS configurado.</p>
+            </section>
+
+            <!-- Domínios Monitorados -->
+            <section class="card">
+              <div class="card-header">
+                <h3>Domínios Monitorados (<code>monitored_domains</code>)</h3>
+                <span id="monitored-scope-badge" class="badge badge-neutral">Lista específica</span>
+              </div>
+              <p id="monitored-empty-hint" class="field-hint">
+                Aceita domínios exatos ou curingas (<code>*.dominio.com</code>).
+                Quando vazia, <strong>todo</strong> o tráfego fora de <code>bypass_tls_domains</code> é inspecionado.
+              </p>
+              <form id="monitored-add-form" class="inline-form">
+                <input id="monitored-domain-input" type="text" placeholder="Ex.: pastebin.com ou *.transfer.sh">
+                <button type="submit" class="btn btn-outline btn-sm">Adicionar</button>
+              </form>
+              <ul id="monitored-domains-list" class="chip-list"></ul>
+              <p id="monitored-empty" class="alert-banner alert-info hidden">
+                Lista vazia: todas as requisições externas que não estejam em <code>bypass_tls_domains</code> serão inspecionadas.
+              </p>
+            </section>
+
+            <!-- Simulador Local (US3 / FR-019) -->
+            <section class="card">
+              <div class="card-header">
+                <h3>Simulador Local do Rascunho</h3>
+                <span class="badge badge-neutral">100% Local</span>
+              </div>
+              <p class="field-hint">Teste o comportamento esperado do rascunho atual antes de publicar no C2.</p>
+              <div class="stack-sm">
+                <div class="field">
+                  <label for="sim-domain-input">Domínio ou URL de teste</label>
+                  <input id="sim-domain-input" type="text" placeholder="Ex.: api.transfer.sh:443">
+                </div>
+                <div class="field">
+                  <label for="sim-text-input">Amostra de texto / payload</label>
+                  <textarea id="sim-text-input" rows="3" placeholder="Cole um trecho simulado (ex.: secret=AKIAIOSFODNN7EXAMPLE)"></textarea>
+                </div>
+                <button id="sim-run-btn" type="button" class="btn btn-outline btn-sm">Executar Simulação Local</button>
+              </div>
+              <div id="sim-result-box" class="sim-result hidden"></div>
+            </section>
+          </div>
+
+          <!-- Regras Regex (US3) -->
+          <section class="card">
+            <div class="card-header">
+              <h3>Regras de Detecção (<code>regex_rules</code>)</h3>
+              <span id="rules-count-badge" class="badge badge-neutral">0 regras</span>
+            </div>
+
+            <form id="rule-editor-form" class="rule-form-grid">
+              <div class="field">
+                <label for="rule-id-input">ID da Regra</label>
+                <input id="rule-id-input" type="text" placeholder="Ex.: AWS_KEY">
+              </div>
+              <div class="field grow">
+                <label for="rule-pattern-input">Expressão Regular (RE2)</label>
+                <input id="rule-pattern-input" type="text" class="mono" placeholder="Ex.: AKIA[0-9A-Z]{16}">
+              </div>
+              <div class="field">
+                <label for="rule-action-select">Ação</label>
+                <select id="rule-action-select">
+                  <option value="block">block</option>
+                  <option value="alert_only">alert_only</option>
+                </select>
+              </div>
+              <div class="filter-actions">
+                <button id="rule-save-btn" type="submit" class="btn btn-primary btn-sm">Adicionar Regra</button>
+                <button id="rule-cancel-edit-btn" type="button" class="btn btn-ghost btn-sm hidden">Cancelar Edição</button>
+              </div>
+            </form>
+
+            <div id="rule-form-error" class="alert-banner alert-danger hidden" role="alert"></div>
+
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>ID</th>
+                    <th>Padrão Regex</th>
+                    <th>Ação</th>
+                    <th>Ações</th>
+                  </tr>
+                </thead>
+                <tbody id="rules-tbody"></tbody>
+              </table>
+            </div>
+            <p id="rules-empty" class="empty-state hidden">Nenhuma regra de detecção cadastrada no rascunho.</p>
+          </section>
+
+          <!-- JSON Avançado: Visualização, Importação e Exportação (US4) -->
+          <section class="card">
+            <div class="card-header">
+              <div>
+                <h3>JSON Avançado — Importação e Exportação</h3>
+                <p class="field-hint">Sincronizado com o editor visual. Valida sintaticamente antes de atualizar o rascunho.</p>
+              </div>
+              <div class="actions-row">
+                <button id="json-copy-btn" type="button" class="btn btn-ghost btn-sm">Copiar JSON</button>
+                <button id="json-download-btn" type="button" class="btn btn-outline btn-sm">Baixar JSON</button>
+                <label class="btn btn-outline btn-sm file-btn">
+                  Importar Arquivo
+                  <input id="json-file-input" type="file" accept=".json,application/json" class="sr-only">
+                </label>
+              </div>
+            </div>
+
+            <div class="stack-sm">
+              <textarea id="policy-json-textarea" class="mono json-editor" rows="12" spellcheck="false" aria-label="Definição JSON completa da política"></textarea>
+              <div id="policy-json-error" class="alert-banner alert-danger hidden" role="alert"></div>
+              <div class="actions-row">
+                <button id="json-apply-btn" type="button" class="btn btn-primary btn-sm">Aplicar JSON ao Editor Visual</button>
+              </div>
+            </div>
+          </section>
+        </section>
+      </main>
+    </div>
+
+    <!-- MODAL DE DETALHES DO ALERTA (US2) -->
+    <div id="alert-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="alert-modal-title">
+      <div class="modal-card">
+        <div class="modal-header">
+          <h3 id="alert-modal-title">Detalhes do Alerta DLP</h3>
+          <button id="alert-modal-close" type="button" class="btn btn-ghost btn-sm">Fechar</button>
+        </div>
+        <dl id="alert-modal-body" class="detail-grid"></dl>
+      </div>
+    </div>
+
+    <!-- MODAL DE CONFIRMAÇÃO / DIFF / CONFLITO DE PUBLICAÇÃO (US3) -->
+    <div id="publish-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="publish-modal-title">
+      <div class="modal-card">
+        <div class="modal-header">
+          <h3 id="publish-modal-title">Confirmar Publicação da Política</h3>
+          <button id="publish-modal-close" type="button" class="btn btn-ghost btn-sm">Cancelar</button>
+        </div>
+        <div id="publish-conflict-box" class="alert-banner alert-danger hidden"></div>
+        <div id="publish-diff-body" class="stack-md"></div>
+        <div class="modal-footer">
+          <button id="publish-reload-conflict-btn" type="button" class="btn btn-outline btn-sm hidden">
+            Descartar Meu Rascunho e Recarregar do C2
+          </button>
+          <button id="publish-cancel-btn" type="button" class="btn btn-ghost btn-sm">Voltar ao Editor</button>
+          <button id="publish-confirm-btn" type="button" class="btn btn-primary btn-sm">Confirmar e Publicar</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="/assets/app.js"></script>
+</body>
+</html>

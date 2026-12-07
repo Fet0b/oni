@@ -35,6 +35,8 @@ services:
       C2_AGENT_TOKEN: "${C2_AGENT_TOKEN:?Defina C2_AGENT_TOKEN em deployments/.env}"
       C2_ADMIN_TOKEN: "${C2_ADMIN_TOKEN:?Defina C2_ADMIN_TOKEN em deployments/.env}"
       C2_BOOTSTRAP_POLICY: "${C2_BOOTSTRAP_POLICY:-/app/configs/policy.example.json}"
+      C2_WEB_UI: "${C2_WEB_UI:-true}"
+      C2_WEB_LISTEN: "${C2_WEB_LISTEN:-}"
       TELEGRAM_BOT_TOKEN: "${TELEGRAM_BOT_TOKEN:-}"
       TELEGRAM_ALLOWED_CHAT_IDS: "${TELEGRAM_ALLOWED_CHAT_IDS:-}"
     read_only: true
