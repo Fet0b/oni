@@ -48,7 +48,7 @@ func TestWebHandlerSecurityHeadersAndRoutes(t *testing.T) {
 			wantStatus:      http.StatusOK,
 			wantContentType: "text/html; charset=utf-8",
 			wantCacheCtrl:   "no-store",
-			wantBodyContain: "Anjo C2",
+			wantBodyContain: "ONI // C2",
 		},
 		{
 			name:            "GET styles.css",
@@ -56,6 +56,14 @@ func TestWebHandlerSecurityHeadersAndRoutes(t *testing.T) {
 			target:          "/assets/styles.css",
 			wantStatus:      http.StatusOK,
 			wantContentType: "text/css; charset=utf-8",
+			wantCacheCtrl:   "no-cache",
+		},
+		{
+			name:            "GET oni-mark.svg",
+			method:          http.MethodGet,
+			target:          "/assets/oni-mark.svg",
+			wantStatus:      http.StatusOK,
+			wantContentType: "image/svg+xml",
 			wantCacheCtrl:   "no-cache",
 		},
 		{

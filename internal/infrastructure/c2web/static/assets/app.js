@@ -999,11 +999,11 @@ function bindEvents() {
 
   $("export-csv-btn").addEventListener("click", () => {
     const visible = filterAlertsLocally(state.alerts, state.localSearch);
-    triggerDownload("anjo-alertas.csv", alertsToCSV(visible), "text/csv;charset=utf-8");
+    triggerDownload("oni-alertas.csv", alertsToCSV(visible), "text/csv;charset=utf-8");
   });
   $("export-json-btn").addEventListener("click", () => {
     const visible = filterAlertsLocally(state.alerts, state.localSearch);
-    triggerDownload("anjo-alertas.json", alertsToJSON(visible), "application/json;charset=utf-8");
+    triggerDownload("oni-alertas.json", alertsToJSON(visible), "application/json;charset=utf-8");
   });
   $("alert-modal-close").addEventListener("click", closeAlertModal);
 
@@ -1090,7 +1090,7 @@ function bindEvents() {
     if (!state.draftPolicy) return;
     const ver = state.draftPolicy.version || "draft";
     triggerDownload(
-      `anjo-policy-${ver}.json`,
+      `oni-policy-${ver}.json`,
       `${JSON.stringify(state.draftPolicy, null, 2)}\n`,
       "application/json;charset=utf-8"
     );

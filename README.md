@@ -1,16 +1,16 @@
 <div align="center">
 
-![Anjo — Endpoint DLP & Local SWG](docs/assets/anjo-banner.png)
+![Oni — Endpoint DLP & Local SWG](docs/assets/oni-banner.png)
 
-**Agente Endpoint DLP e Local Secure Web Gateway (SWG) em Go puro com decisão 100% local, inspeção TLS autorizada, fila offline transacional (`bbolt`) e Plano de Controle centralizado.**
+**Oni — Agente Endpoint DLP e Local Secure Web Gateway (SWG) em Go puro com decisão 100% local, inspeção TLS autorizada, fila offline transacional (`bbolt`) e Plano de Controle centralizado.**
 
-[![Go Version](https://img.shields.io/badge/Go-1.25%2B-00ADD8?style=flat-square&logo=go)](https://go.dev/)
-[![CGO](https://img.shields.io/badge/CGO-0%20(Pure%20Go)-10B981?style=flat-square)](#instala%C3%A7%C3%A3o)
-[![Architecture](https://img.shields.io/badge/Architecture-DDD%20Modular-0EA5E9?style=flat-square)](#arquitetura-seguran%C3%A7a-e-contribui%C3%A7%C3%A3o)
-[![Status](https://img.shields.io/badge/Status-Fase%203%20Conclu%C3%ADda-22C55E?style=flat-square)](#o-que-%C3%A9-o-anjo)
-[![Tests](https://img.shields.io/badge/Tests-Race%20%2B%20E2E-6366F1?style=flat-square)](#port%C3%B5es-de-qualidade-e-fluxo-git)
+[![Go Version](https://img.shields.io/badge/Go-1.25%2B-10B981?style=flat-square&logo=go&logoColor=white)](https://go.dev/)
+[![CGO](https://img.shields.io/badge/CGO-0%20(Pure%20Go)-059669?style=flat-square)](#instala%C3%A7%C3%A3o)
+[![Architecture](https://img.shields.io/badge/Architecture-DDD%20Modular-10B981?style=flat-square)](#arquitetura-seguran%C3%A7a-e-contribui%C3%A7%C3%A3o)
+[![Status](https://img.shields.io/badge/Status-Fase%203%20Conclu%C3%ADda-F59E0B?style=flat-square)](#o-que-%C3%A9-o-oni)
+[![Tests](https://img.shields.io/badge/Tests-Race%20%2B%20E2E-F59E0B?style=flat-square)](#port%C3%B5es-de-qualidade-e-fluxo-git)
 
-[O que é o Anjo?](#o-que-%C3%A9-o-anjo) •
+[O que é o Oni?](#o-que-%C3%A9-o-oni) •
 [Quick Start](#demo--quick-start) •
 [Deploy e Topologia](#deploy-e-topologia-de-rede) •
 [Uso e Comandos](#uso-e-comandos) •
@@ -21,13 +21,15 @@
 
 ---
 
-> **Status Atual**: **Fase 3 concluída** — Core DDD + Proxy HTTP/HTTPS MITM explícito (`127.0.0.1:8080`) + Interceptação Transparente Windows via WinDivert (`--transparent`, portas `80`/`443` por SNI, prevenção de loop por PID e Fail-Open) + Plano de Controle `cmd/c2` (Docker/PostgreSQL + cache `ETag`/`304` + Bot Telegram) + Fila offline `bbolt`.
+> **Status Atual**: **Fase 3 concluída** — Core DDD + Proxy HTTP/HTTPS MITM explícito (`127.0.0.1:8080`) + Interceptação Transparente Windows via WinDivert (`--transparent`, portas `80`/`443` por SNI, prevenção de loop por PID e Fail-Open) + Plano de Controle `cmd/c2` (Docker/PostgreSQL + cache `ETag`/`304` + Bot Telegram + Console SOC Terminal/Cyber Ops) + Fila offline `bbolt`.
+>
+> **Nota de compatibilidade**: A identidade visual da plataforma agora é **Oni**, mantendo o módulo Go (`github.com/Fet0b/anjo`), os binários (`anjo-agent`, `anjo-c2`) e as variáveis de ambiente (`ANJO_C2_URL`, `C2_*`) preservados para compatibilidade retroativa com scripts e ambientes existentes.
 
 ---
 
-## O que é o Anjo?
+## O que é o Oni?
 
-Assim como ferramentas de detecção de segredos inspecionam repositórios antes do vazamento, o **Anjo** protege a estação de trabalho na saída web (HTTP/HTTPS), interceptando credenciais, chaves privadas e padrões corporativos sensíveis em tempo real:
+Assim como ferramentas de detecção de segredos inspecionam repositórios antes do vazamento, o **Oni** protege a estação de trabalho na saída web (HTTP/HTTPS), interceptando credenciais, chaves privadas e padrões corporativos sensíveis em tempo real:
 
 - **Interceptação & Bypass TLS**: Proxy MITM local com assinatura dinâmica de certificados via Root CA própria, preservando integralmente domínios em `bypass_tls_domains` (ex.: bancos e apps com *Certificate Pinning*) sem quebrar TLS.
 - **Inspeção Local de Alta Velocidade**: Avalia URL completa, cabeçalhos e corpo (até `2 MB` configuráveis) contra expressões regulares RE2 pré-compiladas em cache `sync.RWMutex`, sem nenhuma chamada de rede síncrona durante a navegação.
@@ -90,7 +92,7 @@ curl -s -H "Authorization: Bearer soc-admin-token" \
 
 ## Deploy e Topologia de Rede
 
-![Topologia de Deploy do Anjo](docs/assets/anjo-topology-banner.png)
+![Topologia de Deploy do Oni](docs/assets/oni-topology-banner.png)
 
 **Não — você NÃO precisa manter tudo na mesma rede local (LAN).**
 
@@ -276,7 +278,7 @@ Os contratos formais de dados estão versionados em:
 
 ## Arquitetura, Segurança e Contribuição
 
-O projeto é um **Monolito Modular em Go (DDD)** com separação estrita entre o **Plano de Dados (decisão 100% local na estação)** e o **Plano de Controle (C2 centralizado + PostgreSQL + Telegram)**.
+O projeto **Oni** é um **Monolito Modular em Go (DDD)** com separação estrita entre o **Plano de Dados (decisão 100% local na estação)** e o **Plano de Controle (C2 centralizado + PostgreSQL + Telegram)**.
 
 ### Visão em Tempo de Execução (Data Plane vs. Control Plane)
 
