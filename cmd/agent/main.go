@@ -7,10 +7,13 @@ import (
 	"context"
 	"errors"
 	"flag"
+	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -23,6 +26,7 @@ import (
 	"github.com/Fet0b/anjo/internal/infrastructure/proxy"
 	"github.com/Fet0b/anjo/internal/infrastructure/storage"
 	"github.com/Fet0b/anjo/internal/infrastructure/telemetry"
+	"github.com/Fet0b/anjo/internal/infrastructure/windivert"
 )
 
 // slogAlertDispatcher implementa domain.AlertDispatcher no modo standalone (sem C2)
@@ -94,6 +98,10 @@ func main() {
 	c2Token := flag.String("c2-token", os.Getenv("C2_AGENT_TOKEN"), "Bearer token do agente para autenticar no C2")
 	syncInterval := flag.Duration("sync-interval", 60*time.Second, "Intervalo de sincronização condicional de política com o C2")
 	maxPendingAlerts := flag.Int("max-pending-alerts", storage.DefaultMaxPendingAlerts, "Teto de alertas retidos offline no bbolt")
+
+	transparent := flag.Bool("transparent", false, "Ativa interceptação transparente portas 80/443 via WinDivert (Windows, requer Admin)")
+	transparentHTTPListen := flag.String("transparent-http-listen", "0.0.0.0:18080", "Endereço local de escuta transparente HTTP (porta 80)")
+	transparentHTTPSListen := flag.String("transparent-https-listen", "0.0.0.0:18443", "Endereço local de escuta transparente HTTPS/SNI (porta 443)")
 	flag.Parse()
 
 	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
@@ -199,39 +207,142 @@ func main() {
 		}()
 	}
 
+	var natTable *windivert.NATTable
+	var redirector *windivert.Redirector
+	var transparentHTTPPort, transparentHTTPSPort uint16
+	if *transparent {
+		var portErr error
+		transparentHTTPPort, portErr = parseListenPort(*transparentHTTPListen)
+		if portErr != nil {
+			logger.Error("invalid --transparent-http-listen", "addr", *transparentHTTPListen, "err", portErr)
+			os.Exit(1)
+		}
+		transparentHTTPSPort, portErr = parseListenPort(*transparentHTTPSListen)
+		if portErr != nil {
+			logger.Error("invalid --transparent-https-listen", "addr", *transparentHTTPSListen, "err", portErr)
+			os.Exit(1)
+		}
+		natTable = windivert.NewNATTable()
+		var redirErr error
+		redirector, redirErr = windivert.NewRedirector(windivert.Config{
+			HTTPProxyPort:  transparentHTTPPort,
+			HTTPSProxyPort: transparentHTTPSPort,
+			NAT:            natTable,
+			Logger:         logger,
+		})
+		if redirErr != nil {
+			logger.Error("failed initializing transparent WinDivert redirector", "err", redirErr)
+			os.Exit(1)
+		}
+	}
+
 	idResolver := identity.NewSystemResolver()
 	inspectUC := application.NewInspectRequestUseCase(policyRepo, dispatcher, idResolver)
 
-	proxyHandler, err := proxy.NewServer(proxy.Config{
+	proxyCfg := proxy.Config{
 		CA:              ca,
 		Policies:        policyRepo,
 		Inspector:       inspectUC,
 		MaxInspectBytes: *maxBodyBytes,
 		Logger:          logger,
-	})
+	}
+	if natTable != nil {
+		proxyCfg.OriginalDst = natTable
+	}
+
+	proxyHandler, err := proxy.NewServer(proxyCfg)
 	if err != nil {
 		logger.Error("failed initializing proxy server", "err", err)
 		os.Exit(1)
 	}
 
-	srv := &http.Server{
-		Addr:              *listenAddr,
-		Handler:           proxyHandler,
-		ReadHeaderTimeout: 15 * time.Second,
-	}
+	var explicitSrv *http.Server
+	var transparentHTTPSrv *http.Server
+	var transparentTLSListener net.Listener
 
-	go func() {
-		logger.Info("anjo-agent listening (explicit MITM proxy)", "addr", *listenAddr, "policy_version", initialPolicy.Version)
-		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			logger.Error("proxy server stopped unexpectedly", "err", err)
-			stop()
+	if *transparent {
+		var listenErr error
+		transparentTLSListener, listenErr = net.Listen("tcp", *transparentHTTPSListen)
+		if listenErr != nil {
+			logger.Error("failed binding transparent HTTPS listener", "addr", *transparentHTTPSListen, "err", listenErr)
+			os.Exit(1)
 		}
-	}()
+
+		transparentHTTPSrv = &http.Server{
+			Addr:              *transparentHTTPListen,
+			Handler:           proxyHandler.TransparentHTTPHandler(),
+			ReadHeaderTimeout: 15 * time.Second,
+		}
+		go func() {
+			logger.Info("anjo-agent transparent HTTP listener active", "addr", *transparentHTTPListen)
+			if err := transparentHTTPSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				logger.Error("transparent HTTP server stopped unexpectedly", "err", err)
+				stop()
+			}
+		}()
+
+		bgWG.Add(1)
+		go func() {
+			defer bgWG.Done()
+			logger.Info("anjo-agent transparent HTTPS/SNI listener active", "addr", *transparentHTTPSListen)
+			if err := proxyHandler.ServeTransparentHTTPS(ctx, transparentTLSListener); err != nil {
+				logger.Error("transparent HTTPS server stopped unexpectedly", "err", err)
+				stop()
+			}
+		}()
+
+		bgWG.Add(1)
+		go func() {
+			defer bgWG.Done()
+			logger.Info("starting WinDivert transparent redirector (ports 80/443)", "pid", os.Getpid())
+			if err := redirector.Start(ctx); err != nil {
+				logger.Error("windivert redirector failed", "err", err)
+				stop()
+			}
+		}()
+	} else {
+		explicitSrv = &http.Server{
+			Addr:              *listenAddr,
+			Handler:           proxyHandler,
+			ReadHeaderTimeout: 15 * time.Second,
+		}
+		go func() {
+			logger.Info("anjo-agent listening (explicit MITM proxy)", "addr", *listenAddr, "policy_version", initialPolicy.Version)
+			if err := explicitSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				logger.Error("proxy server stopped unexpectedly", "err", err)
+				stop()
+			}
+		}()
+	}
 
 	<-ctx.Done()
 	logger.Info("shutting down gracefully...")
+	// Fail-Open prioritário: fecha os handles WinDivert antes de encerrar os listeners locais.
+	if redirector != nil {
+		_ = redirector.Close()
+	}
+	if transparentTLSListener != nil {
+		_ = transparentTLSListener.Close()
+	}
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	_ = srv.Shutdown(shutdownCtx)
+	if explicitSrv != nil {
+		_ = explicitSrv.Shutdown(shutdownCtx)
+	}
+	if transparentHTTPSrv != nil {
+		_ = transparentHTTPSrv.Shutdown(shutdownCtx)
+	}
 	bgWG.Wait()
+}
+
+func parseListenPort(addr string) (uint16, error) {
+	_, portStr, err := net.SplitHostPort(strings.TrimSpace(addr))
+	if err != nil {
+		return 0, fmt.Errorf("parse host:port: %w", err)
+	}
+	p, err := strconv.ParseUint(portStr, 10, 16)
+	if err != nil || p == 0 {
+		return 0, fmt.Errorf("invalid TCP port %q", portStr)
+	}
+	return uint16(p), nil
 }

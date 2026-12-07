@@ -3,6 +3,7 @@ package proxy
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"crypto/tls"
 	"errors"
 	"fmt"
@@ -22,23 +23,32 @@ import (
 // DefaultMaxInspectBytes define o limite padrão de 2 MB para inspeção de corpo (FR-020).
 const DefaultMaxInspectBytes int64 = 2 * 1024 * 1024
 
+// OriginalDstLookup resolve o endereço remoto original (IP:porta) de conexões
+// redirecionadas transparentemente pelo WinDivert.
+type OriginalDstLookup interface {
+	LookupOriginalDst(clientAddr string) (targetAddr string, ok bool)
+}
+
 // Config agrupa as dependências e parâmetros do servidor proxy MITM.
 type Config struct {
 	CA              *CertAuthority
 	Policies        domain.PolicyRepository
 	Inspector       *application.InspectRequestUseCase
 	MaxInspectBytes int64
-	Transport       *http.Transport // Opcional: permite injetar RootCAs em testes sem desabilitar validação TLS.
+	Transport       *http.Transport   // Opcional: permite injetar RootCAs em testes sem desabilitar validação TLS.
+	OriginalDst     OriginalDstLookup // Opcional: tabela NAT usada no modo transparente (Fase 3).
 	Logger          *slog.Logger
 }
 
-// Server implementa http.Handler atendendo requisições HTTP explícitas e túneis HTTPS CONNECT.
+// Server implementa http.Handler atendendo requisições HTTP explícitas, túneis HTTPS CONNECT
+// e conexões redirecionadas transparentemente (HTTP por Host e HTTPS por SNI).
 type Server struct {
 	ca              *CertAuthority
 	policies        domain.PolicyRepository
 	inspector       *application.InspectRequestUseCase
 	maxInspectBytes int64
 	transport       *http.Transport
+	originalDst     OriginalDstLookup
 	logger          *slog.Logger
 }
 
@@ -78,8 +88,112 @@ func NewServer(cfg Config) (*Server, error) {
 		inspector:       cfg.Inspector,
 		maxInspectBytes: maxBytes,
 		transport:       tr,
+		originalDst:     cfg.OriginalDst,
 		logger:          logger,
 	}, nil
+}
+
+// TransparentHTTPHandler retorna um http.Handler para tráfego HTTP porta 80
+// redirecionado transparentemente, preservando o fallback de destino original via NAT.
+func (s *Server) TransparentHTTPHandler() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Host == "" && s.originalDst != nil {
+			if orig, ok := s.originalDst.LookupOriginalDst(r.RemoteAddr); ok {
+				r.Host = orig
+			}
+		}
+		s.handleHTTP(w, r)
+	})
+}
+
+// ServeTransparentHTTPS aceita conexões redirecionadas da porta 443 até o cancelamento de ctx.
+func (s *Server) ServeTransparentHTTPS(ctx context.Context, ln net.Listener) error {
+	go func() {
+		<-ctx.Done()
+		_ = ln.Close()
+	}()
+	for {
+		conn, err := ln.Accept()
+		if err != nil {
+			if ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
+				return nil
+			}
+			s.logger.Warn("transparent HTTPS accept error", "err", err)
+			continue
+		}
+		go s.HandleTransparentHTTPSConn(conn)
+	}
+}
+
+// HandleTransparentHTTPSConn inspeciona o SNI do ClientHello sem perder bytes, aplica
+// Bypass/PassThrough em túnel TCP bruto e reutiliza o mesmo motor MITM para domínios monitorados.
+func (s *Server) HandleTransparentHTTPSConn(clientConn net.Conn) {
+	sni, isTLS, peekedConn, err := PeekClientHelloSNI(clientConn)
+	if err != nil {
+		if !errors.Is(err, io.EOF) {
+			s.logger.Debug("transparent HTTPS peek failed", "remote", clientConn.RemoteAddr().String(), "err", err)
+		}
+		_ = clientConn.Close()
+		return
+	}
+
+	var origDst string
+	if s.originalDst != nil {
+		origDst, _ = s.originalDst.LookupOriginalDst(clientConn.RemoteAddr().String())
+	}
+
+	// Tráfego não-TLS na porta 443 (ex.: SSH ou protocolo proprietário): tunela sem corromper bytes.
+	if !isTLS {
+		if origDst == "" {
+			s.logger.Warn("non-TLS traffic on transparent 443 without original destination", "remote", clientConn.RemoteAddr().String())
+			_ = peekedConn.Close()
+			return
+		}
+		upstreamConn, dialErr := net.DialTimeout("tcp", origDst, 15*time.Second)
+		if dialErr != nil {
+			s.logger.Warn("non-TLS passthrough dial failed", "target", origDst, "err", dialErr)
+			_ = peekedConn.Close()
+			return
+		}
+		pipeRawConns(peekedConn, upstreamConn)
+		return
+	}
+
+	policy := s.policies.GetActive()
+	domainDec := domain.DomainPassThrough
+	if policy != nil && sni != "" {
+		domainDec = policy.DecideDomain(sni)
+	}
+
+	if domainDec != domain.DomainInspect {
+		dialTarget := origDst
+		if dialTarget == "" && sni != "" {
+			dialTarget = net.JoinHostPort(sni, "443")
+		}
+		if dialTarget == "" {
+			s.logger.Warn("transparent TLS passthrough missing destination", "remote", clientConn.RemoteAddr().String())
+			_ = peekedConn.Close()
+			return
+		}
+		upstreamConn, dialErr := net.DialTimeout("tcp", dialTarget, 15*time.Second)
+		if dialErr != nil {
+			s.logger.Warn("transparent bypass dial failed", "target", dialTarget, "sni", sni, "err", dialErr)
+			_ = peekedConn.Close()
+			return
+		}
+		pipeRawConns(peekedConn, upstreamConn)
+		return
+	}
+
+	port := "443"
+	if origDst != "" {
+		if _, origPort, splitErr := net.SplitHostPort(origDst); splitErr == nil && origPort != "" {
+			port = origPort
+		}
+	}
+	hostOnly := domain.NormalizeHost(sni)
+	targetAddr := net.JoinHostPort(hostOnly, port)
+	s.serveMITMTLSConn(peekedConn, targetAddr, hostOnly)
 }
 
 // ServeHTTP roteia entre túnel HTTPS (método CONNECT) e requisições HTTP planas.
@@ -198,6 +312,10 @@ func (s *Server) tunnelRaw(w http.ResponseWriter, hijacker http.Hijacker, target
 	}
 
 	// Copia bidirecional de bytes brutos sem quebrar o handshake TLS do servidor real.
+	pipeRawConns(clientConn, upstreamConn)
+}
+
+func pipeRawConns(clientConn, upstreamConn net.Conn) {
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() {
@@ -218,8 +336,7 @@ func (s *Server) tunnelRaw(w http.ResponseWriter, hijacker http.Hijacker, target
 
 func (s *Server) interceptTLS(w http.ResponseWriter, hijacker http.Hijacker, targetAddr string) {
 	hostOnly := domain.NormalizeHost(targetAddr)
-	leafCert, err := s.ca.GetCertificateForHost(hostOnly)
-	if err != nil {
+	if _, err := s.ca.GetCertificateForHost(hostOnly); err != nil {
 		s.logger.Error("failed issuing dynamic TLS cert", "host", hostOnly, "err", err)
 		http.Error(w, "Internal Server Error", http.StatusInternalServerError)
 		return
@@ -232,6 +349,17 @@ func (s *Server) interceptTLS(w http.ResponseWriter, hijacker http.Hijacker, tar
 	}
 
 	if _, err := clientConn.Write([]byte("HTTP/1.1 200 Connection Established\r\n\r\n")); err != nil {
+		_ = clientConn.Close()
+		return
+	}
+
+	s.serveMITMTLSConn(clientConn, targetAddr, hostOnly)
+}
+
+func (s *Server) serveMITMTLSConn(clientConn net.Conn, targetAddr, hostOnly string) {
+	leafCert, err := s.ca.GetCertificateForHost(hostOnly)
+	if err != nil {
+		s.logger.Error("failed issuing dynamic TLS cert", "host", hostOnly, "err", err)
 		_ = clientConn.Close()
 		return
 	}

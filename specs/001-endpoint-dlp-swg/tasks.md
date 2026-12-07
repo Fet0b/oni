@@ -122,18 +122,18 @@ description: "Lista de tarefas ordenada por dependências para o Agente Endpoint
 
 ### Tests for User Story 3 ⚠️
 
-- [ ] T046 [P] [US3] Escrever testes unitários do parser de `ClientHello` TLS (extração de SNI e preservação de bytes com `bufio.Reader`/`peekConn` para tráfego não-HTTP na porta 443) em `internal/infrastructure/proxy/sni_test.go`
-- [ ] T047 [P] [US3] Escrever testes unitários e concorrentes (`-race`) da tabela de fluxos PID (`FlowTable`) e tabela NAT de portas efêmeras (`NATTable`) usados na prevenção de loop e DNAT/SNAT em `internal/infrastructure/windivert/tables_test.go`
+- [X] T046 [P] [US3] Escrever testes unitários do parser de `ClientHello` TLS (extração de SNI e preservação de bytes com `bufio.Reader`/`peekConn` para tráfego não-HTTP na porta 443) em `internal/infrastructure/proxy/sni_test.go`
+- [X] T047 [P] [US3] Escrever testes unitários e concorrentes (`-race`) da tabela de fluxos PID (`FlowTable`) e tabela NAT de portas efêmeras (`NATTable`) usados na prevenção de loop e DNAT/SNAT em `internal/infrastructure/windivert/tables_test.go`
 
 ### Implementation for User Story 3
 
-- [ ] T048 [P] [US3] Implementar extrator puro de SNI (`ClientHello` TLS) e wrapper `peekConn` para reutilizar o mesmo motor MITM/Bypass no modo transparente em `internal/infrastructure/proxy/sni.go`
-- [ ] T049 [US3] Adicionar listeners transparentes HTTP (`127.0.0.1:18080`) e HTTPS por SNI (`127.0.0.1:18443`) reutilizando `CertAuthority`, `BypassMatcher` e `InspectRequest`, com tratamento seguro de tráfego não-TLS na porta 443 em `internal/infrastructure/proxy/server.go` (depende de T048)
-- [ ] T050 [P] [US3] Implementar `FlowTable` (mapa `5-tupla -> PID` protegido por `sync.RWMutex`) e `NATTable` (mapa `porta efêmera -> destino original`) multiplataforma em `internal/infrastructure/windivert/tables.go`
-- [ ] T051 [P] [US3] Implementar stub seguro não-Windows (`//go:build !windows`) para manter build e testes verdes em Linux/macOS em `internal/infrastructure/windivert/redirector_other.go`
-- [ ] T052 [US3] Adicionar `golang.org/x/sys` em `go.mod` e implementar redirecionador transparente Windows (`//go:build windows`) via `NewLazyDLL("WinDivert.dll")` com `WINDIVERT_LAYER_FLOW` (filtrando `os.Getpid()`), `WINDIVERT_LAYER_NETWORK` (DNAT/SNAT + `WinDivertHelperCalcChecksums`) e Fail-Open automático no fechamento de handles em `internal/infrastructure/windivert/redirector_windows.go` (depende de T050)
-- [ ] T053 [US3] Integrar flag `--transparent` e inicialização do redirecionador transparente + listeners SNI em `cmd/agent/main.go` (depende de T049, T051, T052)
-- [ ] T054 [US3] Atualizar `README.md` (padrão TruffleHog) com seção de modo transparente WinDivert, requisitos de DLL/driver, prevenção de loop por PID e garantia de Fail-Open em `README.md`
+- [X] T048 [P] [US3] Implementar extrator puro de SNI (`ClientHello` TLS) e wrapper `peekConn` para reutilizar o mesmo motor MITM/Bypass no modo transparente em `internal/infrastructure/proxy/sni.go`
+- [X] T049 [US3] Adicionar listeners transparentes HTTP (`127.0.0.1:18080`) e HTTPS por SNI (`127.0.0.1:18443`) reutilizando `CertAuthority`, `BypassMatcher` e `InspectRequest`, com tratamento seguro de tráfego não-TLS na porta 443 em `internal/infrastructure/proxy/server.go` (depende de T048)
+- [X] T050 [P] [US3] Implementar `FlowTable` (mapa `5-tupla -> PID` protegido por `sync.RWMutex`) e `NATTable` (mapa `porta efêmera -> destino original`) multiplataforma em `internal/infrastructure/windivert/tables.go`
+- [X] T051 [P] [US3] Implementar stub seguro não-Windows (`//go:build !windows`) para manter build e testes verdes em Linux/macOS em `internal/infrastructure/windivert/redirector_other.go`
+- [X] T052 [US3] Adicionar `golang.org/x/sys` em `go.mod` e implementar redirecionador transparente Windows (`//go:build windows`) via `NewLazyDLL("WinDivert.dll")` com `WINDIVERT_LAYER_FLOW` (filtrando `os.Getpid()`), `WINDIVERT_LAYER_NETWORK` (DNAT/SNAT + `WinDivertHelperCalcChecksums`) e Fail-Open automático no fechamento de handles em `internal/infrastructure/windivert/redirector_windows.go` (depende de T050)
+- [X] T053 [US3] Integrar flag `--transparent` e inicialização do redirecionador transparente + listeners SNI em `cmd/agent/main.go` (depende de T049, T051, T052)
+- [X] T054 [US3] Atualizar `README.md` (padrão TruffleHog) com seção de modo transparente WinDivert, requisitos de DLL/driver, prevenção de loop por PID e garantia de Fail-Open em `README.md`
 
 **Checkpoint (Fase 3)**: `./scripts/ci-local.sh` verde (incluindo cross-build Windows) e cenários transparentes + Fail-Open validados na estação Windows.
 

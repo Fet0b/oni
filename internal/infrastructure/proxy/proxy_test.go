@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"bytes"
+	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"io"
@@ -267,6 +268,231 @@ func TestProxyMITMIntegration(t *testing.T) {
 		got, _ := io.ReadAll(respOK.Body)
 		if respOK.StatusCode != http.StatusOK || string(got) != "hello world" {
 			t.Fatalf("plain HTTP allow = (%d, %q), want (200, %q)", respOK.StatusCode, string(got), "hello world")
+		}
+	})
+}
+
+type mapOrigDstLookup struct {
+	mu      sync.RWMutex
+	targets map[string]string
+}
+
+func (m *mapOrigDstLookup) Set(clientAddr, origDst string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.targets[clientAddr] = origDst
+}
+
+func (m *mapOrigDstLookup) LookupOriginalDst(clientAddr string) (string, bool) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	v, ok := m.targets[clientAddr]
+	return v, ok
+}
+
+func TestProxyTransparentSNIAndNonTLSIntegration(t *testing.T) {
+	var upstreamHits atomic.Int32
+	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamHits.Add(1)
+		b, _ := io.ReadAll(r.Body)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(b)
+	}))
+	defer upstream.Close()
+	upstreamAddr := strings.TrimPrefix(upstream.URL, "https://")
+
+	// Servidor TCP não-TLS (ex.: banner SSH) na porta simulada 443.
+	nonTLSLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen nonTLS: %v", err)
+	}
+	defer nonTLSLn.Close()
+	go func() {
+		for {
+			c, err := nonTLSLn.Accept()
+			if err != nil {
+				return
+			}
+			go func(conn net.Conn) {
+				defer conn.Close()
+				_, _ = io.Copy(conn, conn)
+			}(c)
+		}
+	}()
+
+	caCertPEM, caKeyPEM, err := GenerateSelfSignedCA("Anjo Transparent Test CA")
+	if err != nil {
+		t.Fatalf("GenerateSelfSignedCA: %v", err)
+	}
+	ca, err := NewCertAuthority(caCertPEM, caKeyPEM)
+	if err != nil {
+		t.Fatalf("NewCertAuthority: %v", err)
+	}
+
+	proxyCAPool := x509.NewCertPool()
+	proxyCAPool.AddCert(ca.RootCert())
+	upstreamPool := x509.NewCertPool()
+	upstreamPool.AddCert(upstream.Certificate())
+
+	rules := []domain.RegexRule{
+		{ID: "AWS_KEY", Pattern: `AKIA[0-9A-Z]{16}`, Action: domain.RuleActionBlock},
+		{ID: "CORP_PASS", Pattern: `MinhaEmpresa@[0-9]{4}`, Action: domain.RuleActionAlertOnly},
+	}
+	policy, err := domain.NewPolicy("transp-v1", domain.PolicyModeBlock, []string{"monitored.example", "alert.example"}, []string{"bypass.example"}, rules)
+	if err != nil {
+		t.Fatalf("NewPolicy: %v", err)
+	}
+	repo := cache.NewMemoryPolicyRepository(policy)
+	disp := &captureDispatcher{}
+	uc := application.NewInspectRequestUseCase(repo, disp, staticIdentity{})
+
+	origLookup := &mapOrigDstLookup{targets: make(map[string]string)}
+	upstreamTransport := &http.Transport{
+		TLSClientConfig: &tls.Config{
+			RootCAs:    upstreamPool,
+			ServerName: "127.0.0.1",
+		},
+		DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, network, upstreamAddr)
+		},
+	}
+
+	proxySrv, err := NewServer(Config{
+		CA:          ca,
+		Policies:    repo,
+		Inspector:   uc,
+		OriginalDst: origLookup,
+		Transport:   upstreamTransport,
+	})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+
+	tlsLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen transparent https: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		_ = proxySrv.ServeTransparentHTTPS(ctx, tlsLn)
+	}()
+
+	t.Run("transparent HTTPS SNI block returns 403 without CONNECT", func(t *testing.T) {
+		beforeHits := upstreamHits.Load()
+		cli := &http.Client{
+			Transport: &http.Transport{
+				TLSClientConfig: &tls.Config{
+					RootCAs:    proxyCAPool,
+					ServerName: "monitored.example",
+				},
+				DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+					return (&net.Dialer{}).DialContext(ctx, network, tlsLn.Addr().String())
+				},
+			},
+		}
+
+		resp, err := cli.Post("https://monitored.example/leak", "text/plain", strings.NewReader("k=AKIAIOSFODNN7EXAMPLE"))
+		if err != nil {
+			t.Fatalf("transparent block post failed: %v", err)
+		}
+		defer resp.Body.Close()
+
+		if resp.StatusCode != http.StatusForbidden {
+			t.Fatalf("status = %d, want 403", resp.StatusCode)
+		}
+		if upstreamHits.Load() != beforeHits {
+			t.Fatal("upstream was reached despite transparent block")
+		}
+	})
+
+	t.Run("transparent HTTPS SNI alert_only restores body", func(t *testing.T) {
+		cli := &http.Client{
+			Transport: &http.Transport{
+				TLSClientConfig: &tls.Config{
+					RootCAs:    proxyCAPool,
+					ServerName: "alert.example",
+				},
+				DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+					return (&net.Dialer{}).DialContext(ctx, network, tlsLn.Addr().String())
+				},
+			},
+		}
+
+		payload := "pass=MinhaEmpresa@2026"
+		resp, err := cli.Post("https://alert.example/echo", "text/plain", strings.NewReader(payload))
+		if err != nil {
+			t.Fatalf("transparent alert_only post failed: %v", err)
+		}
+		defer resp.Body.Close()
+
+		body, _ := io.ReadAll(resp.Body)
+		if resp.StatusCode != http.StatusOK || string(body) != payload {
+			t.Fatalf("got (%d, %q), want (200, %q)", resp.StatusCode, string(body), payload)
+		}
+	})
+
+	t.Run("transparent HTTPS SNI bypass preserves upstream cert", func(t *testing.T) {
+		cli := &http.Client{
+			Transport: &http.Transport{
+				TLSClientConfig: &tls.Config{
+					RootCAs:    upstreamPool,
+					ServerName: "127.0.0.1",
+				},
+				DialTLSContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+					rawConn, err := (&net.Dialer{}).DialContext(ctx, network, tlsLn.Addr().String())
+					if err != nil {
+						return nil, err
+					}
+					origLookup.Set(rawConn.LocalAddr().String(), upstreamAddr)
+					tlsConn := tls.Client(rawConn, &tls.Config{
+						RootCAs:    upstreamPool,
+						ServerName: "bypass.example",
+						// ServerName é bypass.example para o proxy decidir bypass via SNI,
+						// e validamos manualmente o certificado original do upstream abaixo.
+						InsecureSkipVerify: true,
+					})
+					if err := tlsConn.HandshakeContext(ctx); err != nil {
+						_ = rawConn.Close()
+						return nil, err
+					}
+					return tlsConn, nil
+				},
+			},
+		}
+
+		resp, err := cli.Post("https://bypass.example/ok", "text/plain", strings.NewReader("AKIAIOSFODNN7EXAMPLE"))
+		if err != nil {
+			t.Fatalf("transparent bypass failed: %v", err)
+		}
+		defer resp.Body.Close()
+
+		if resp.TLS == nil || len(resp.TLS.PeerCertificates) == 0 {
+			t.Fatal("expected peer certificate")
+		}
+		if !resp.TLS.PeerCertificates[0].Equal(upstream.Certificate()) {
+			t.Fatalf("expected original upstream certificate, got %s", resp.TLS.PeerCertificates[0].Subject.CommonName)
+		}
+	})
+
+	t.Run("transparent non-TLS on port 443 preserves exact bytes", func(t *testing.T) {
+		rawConn, err := net.Dial("tcp", tlsLn.Addr().String())
+		if err != nil {
+			t.Fatalf("dial transparent listener: %v", err)
+		}
+		defer rawConn.Close()
+		origLookup.Set(rawConn.LocalAddr().String(), nonTLSLn.Addr().String())
+
+		msg := []byte("SSH-2.0-OpenSSH_9.6\r\n")
+		if _, err := rawConn.Write(msg); err != nil {
+			t.Fatalf("write non-TLS payload: %v", err)
+		}
+		buf := make([]byte, len(msg))
+		if _, err := io.ReadFull(rawConn, buf); err != nil {
+			t.Fatalf("read echoed non-TLS payload: %v", err)
+		}
+		if !bytes.Equal(buf, msg) {
+			t.Fatalf("got %q, want %q", buf, msg)
 		}
 	})
 }
