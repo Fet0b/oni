@@ -1,4 +1,5 @@
 {
+  "$schema": "../contracts/schemas/policy.schema.json",
   "version": "2026-12-06-v1",
   "mode": "block",
   "monitored_domains": [

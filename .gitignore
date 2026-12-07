@@ -15,5 +15,7 @@ data/
 # Ambiente e sistema
 .env
 .env.*
+!.env.example
+!deployments/.env.example
 .DS_Store
 Thumbs.db

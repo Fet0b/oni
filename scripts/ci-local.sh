@@ -62,8 +62,9 @@ go test -race -v ./...
 echo "[5/6] Validando cross-compilation Linux -> Windows (CGO_ENABLED=0 GOOS=windows GOARCH=amd64)..."
 CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build ./...
 
-echo "[6/6] Compilando binario local do agente (CGO_ENABLED=0)..."
+echo "[6/6] Compilando binarios locais (agent + c2 com CGO_ENABLED=0)..."
 mkdir -p bin
 CGO_ENABLED=0 go build -o bin/anjo-agent ./cmd/agent
+CGO_ENABLED=0 go build -o bin/anjo-c2 ./cmd/c2
 
 echo "CI local-first concluido com sucesso!"

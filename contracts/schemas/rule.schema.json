@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Fet0b/anjo/contracts/schemas/rule.schema.json",
+  "title": "RegexRule",
+  "description": "Regra de detecção DLP baseada em expressão regular RE2 pré-compilada.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["id", "pattern", "action"],
+  "properties": {
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Identificador único da regra dentro da política (ex.: AWS_KEY)."
+    },
+    "pattern": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Expressão regular válida na sintaxe RE2 do Go."
+    },
+    "action": {
+      "type": "string",
+      "enum": ["block", "alert_only"],
+      "description": "Ação aplicada quando a regra casa: block (403 Forbidden) ou alert_only (permite e alerta)."
+    }
+  }
+}

@@ -1,0 +1,70 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Fet0b/anjo/contracts/schemas/security-alert.schema.json",
+  "title": "SecurityAlert",
+  "description": "Evento de telemetria DLP com dados sensíveis obrigatoriamente mascarados.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "timestamp",
+    "username",
+    "hostname",
+    "url",
+    "policy_version",
+    "rule_ids",
+    "action",
+    "masked_snippet"
+  ],
+  "properties": {
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Identificador único do evento usado para idempotência no C2 (ON CONFLICT DO NOTHING)."
+    },
+    "timestamp": {
+      "type": "string",
+      "format": "date-time",
+      "description": "Carimbo temporal UTC (RFC3339) do momento em que a violação ocorreu na estação."
+    },
+    "username": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Usuário da sessão ativa (DOMÍNIO\\usuário, usuário local ou SYSTEM)."
+    },
+    "hostname": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Nome da estação de trabalho de origem."
+    },
+    "url": {
+      "type": "string",
+      "minLength": 1,
+      "description": "URL completa acessada (já com eventuais segredos mascarados)."
+    },
+    "policy_version": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Versão da política ativa no momento da decisão."
+    },
+    "rule_ids": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "description": "Lista de IDs das regras acionadas."
+    },
+    "action": {
+      "type": "string",
+      "enum": ["block", "alert_only"],
+      "description": "Decisão efetiva aplicada à requisição."
+    },
+    "masked_snippet": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Trecho mascarado (4 primeiros caracteres + * ou **** se <= 4 caracteres)."
+    }
+  }
+}
