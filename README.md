@@ -28,7 +28,7 @@
 | **Motor MITM (`proxy`)** | Inspeção HTTP/HTTPS, restauração de `r.Body` (até `2 MB` via `io.MultiReader`) e `403` adaptativo | `net/http` + `bufio` + `crypto/tls` + negociação `Accept` (HTML/texto) |
 | **Driver Transparente (`windivert`)** | DNAT/SNAT portas `80`/`443` no Windows sem proxy no navegador | `WinDivert.dll` via `windows.NewLazyDLL`, `LAYER_FLOW` (PID guard) + Fail-Open |
 | **Outbox Offline (`storage`)** | Persistência resiliente de alertas e cache da última política válida | `go.etcd.io/bbolt` FIFO *store-and-forward* (`DELETE` pós-`202 Accepted`) |
-| **`cmd/c2`** (`anjo-c2`) | Control Plane centralizado, API REST, Console C2 e Bot Telegram | PostgreSQL 16 (`pgx/v5`), cache write-through `ETag`/`304`, SPA `//go:embed` |
+| **`cmd/c2`** (`anjo-c2`) | Control Plane centralizado, API REST, Console Web e Bot Telegram | PostgreSQL 16 (`pgx/v5`), cache write-through `ETag`/`304`, SPA `//go:embed` |
 
 > **Nota de compatibilidade**: A identidade visual da interface e documentação adota o nome **Oni**, preservando o módulo Go (`github.com/Fet0b/anjo`), os nomes dos binários (`anjo-agent`, `anjo-c2`) e as variáveis de ambiente (`ANJO_C2_URL`, `C2_*`).
 
@@ -58,10 +58,10 @@
 
 ### Matriz de Decisão do Data Plane
 
-| Ação / Decisão | Precedência | Efeito na Requisição | Efeito no C2 / Telemetria |
+| Ação / Decisão | Precedência | Efeito na Requisição | Efeito no Control Plane / Telemetria |
 |----------------|-------------|----------------------|----------------------------|
 | **`bypass_tls_domains`** | **1 (Máxima)** | Túnel TCP bruto sem terminar TLS (preserva certificado original e *pinning*) | Nenhum payload inspecionado |
-| **`block`** | **2** | Interrompe envio ao destino e responde **`HTTP 403 Forbidden`** (HTML tema Oni para navegadores; `text/plain` para CLI) | Enfileira alerta mascarado (`4` primeiros chars + `*`) no canal RAM → `bbolt` → C2/Telegram |
+| **`block`** | **2** | Interrompe envio ao destino e responde **`HTTP 403 Forbidden`** (HTML tema Oni para navegadores; `text/plain` para CLI) | Enfileira alerta mascarado (`4` primeiros chars + `*`) no canal RAM → `bbolt` → Control Plane / Telegram |
 | **`alert_only`** | **3** | Restaura `r.Body` byte a byte (`io.MultiReader`) e encaminha íntegro ao destino | Enfileira alerta mascarado assíncrono (`202 Accepted`) |
 | **`allow` / `passthrough`** | **4** | Encaminha sem alteração (`monitored_domains` vazia = inspeciona tudo fora de bypass) | Sem evento gerado |
 
@@ -86,7 +86,7 @@ curl -i -x http://127.0.0.1:8080 --cacert certs/ca.crt \
 # 4. Bypass TLS (certificado original do destino preservado)
 curl -v -x http://127.0.0.1:8080 https://update.microsoft.com
 
-# 5. Auditoria de alertas no C2 (Admin Token)
+# 5. Auditoria de alertas no Control Plane (Admin Token)
 curl -s -H "Authorization: Bearer soc-admin-token" \
   "http://127.0.0.1:9090/api/v1/alerts?action=block&limit=10"
 ```
@@ -105,7 +105,7 @@ curl -s -H "Authorization: Bearer soc-admin-token" \
 |-----------|----------------------------------|--------------------------|
 | **VPS / Cloud HTTPS** | Reverse proxy TLS (`Caddy`/`Nginx`/`Cloudflare Tunnel`) na frente de `anjo-c2` | Obrigatório fora de VPN para proteger Bearer tokens em trânsito |
 | **VPN Mesh (`Tailscale` / `WireGuard`)** | `anjo-c2` acessível apenas via IP/DNS privado da malha VPN | Ideal para homelab e equipes distribuídas sem expor portas públicas |
-| **LAN Corporativa** | Servidor interno + PostgreSQL isolado na rede privada do Docker | Console C2 pode rodar isolado em `--web-listen 127.0.0.1:9091` |
+| **LAN Corporativa** | Servidor interno + PostgreSQL isolado na rede privada do Docker | Console do Control Plane pode rodar isolado em `--web-listen 127.0.0.1:9091` |
 
 ---
 
@@ -135,13 +135,13 @@ flowchart LR
     API["API REST (/api/v1/* + Bearer Agent/Admin)"]
     C2Cache["Cache Write-Through RAM (ETag / 304)"]
     PG[("PostgreSQL (alerts idempotente + historico policies)")]
-    TG["Bot Telegram C2 (Alertas + Comandos allowlist chat_id)"]
+    TG["Bot Telegram (Alertas + Comandos allowlist chat_id)"]
 
     API <--> C2Cache
     C2Cache <--> PG
     API -->|"POST /alerts (novo ID)"| PG
     API -->|"Notificacao Assincrona"| TG
-    TG -->|"Comandos C2"| C2Cache
+    TG -->|"Comandos Control Plane"| C2Cache
   end
 
   Sync -->|"GET /api/v1/policy (If-None-Match)"| API
@@ -216,8 +216,8 @@ docker compose -f deployments/docker-compose.yml ps
 | `--ca-key` | `certs/ca.key` | Chave privada da Root CA corporativa (PEM) |
 | `--max-body-bytes` | `2097152` (2 MB) | Limite de leitura de corpo (*fail-open* parcial acima disso) |
 | `--gen-ca` | `false` | Gera par Root CA de desenvolvimento se os arquivos não existirem |
-| `--state-db` | `data/agent-state.db` *(com C2 ativo)* | Banco embarcado `bbolt` (`alerts_outbox` + `policy_cache`) |
-| `--c2-url` | `env ANJO_C2_URL` | URL base do servidor C2 (vazio = modo standalone) |
+| `--state-db` | `data/agent-state.db` *(com Control Plane ativo)* | Banco embarcado `bbolt` (`alerts_outbox` + `policy_cache`) |
+| `--c2-url` | `env ANJO_C2_URL` | URL base do Control Plane (vazio = modo standalone) |
 | `--c2-token` | `env C2_AGENT_TOKEN` | Bearer token do agente |
 | `--sync-interval` | `60s` | Intervalo de polling condicional (`If-None-Match` → `304`) |
 | `--max-pending-alerts` | `10000` | Teto de alertas retidos em disco offline |
@@ -232,15 +232,15 @@ docker compose -f deployments/docker-compose.yml ps
 | `--listen` / `C2_LISTEN` | `:9090` | Porta HTTP da API REST `/api/v1/*` e `/healthz` |
 | `--database-url` / `DATABASE_URL` | — | String de conexão PostgreSQL 16+ |
 | `--agent-token` / `C2_AGENT_TOKEN` | — | Bearer token dos agentes (`GET /policy`, `POST /alerts`) |
-| `--admin-token` / `C2_ADMIN_TOKEN` | — | Bearer token administrativo C2 (`PUT /policy`, `GET /alerts`) |
+| `--admin-token` / `C2_ADMIN_TOKEN` | — | Bearer token administrativo do Control Plane (`PUT /policy`, `GET /alerts`) |
 | `--bootstrap-policy` / `C2_BOOTSTRAP_POLICY` | `configs/policy.example.json` | Política inicial quando o banco está vazio |
 | `--telegram-token` / `TELEGRAM_BOT_TOKEN` | — | Token do Bot Telegram (opcional) |
 | `--telegram-chat-ids` / `TELEGRAM_ALLOWED_CHAT_IDS` | — | Allowlist de `chat_id`s separados por vírgula |
-| `--web-ui` / `C2_WEB_UI` | `true` | Habilita/desabilita o Console Web C2 |
-| `--web-listen` / `C2_WEB_LISTEN` | `""` | Endereço dedicado exclusivo do Console C2 (ex.: `127.0.0.1:9091`) |
+| `--web-ui` / `C2_WEB_UI` | `true` | Habilita/desabilita a interface web do Control Plane |
+| `--web-listen` / `C2_WEB_LISTEN` | `""` | Endereço dedicado exclusivo da interface web (ex.: `127.0.0.1:9091`) |
 | `--healthcheck` | `false` | Sonda em `/healthz` para contêineres *distroless* |
 
-### Console Web C2 & Bot Telegram
+### Console Web do Control Plane & Bot Telegram
 
 - **Console Web (`internal/infrastructure/c2web`)**: entregue embutido no binário (`//go:embed`) com CSP restritiva (`script-src 'self'`, `style-src 'self'`), sessão restrita à aba (`C2_ADMIN_TOKEN`), consulta e exportação segura de alertas (CSV anti-*formula injection* e JSON), editor de política com simulador local RE2, controle de concorrência via `ETag` e diff pré-publicação.
 - **Comandos Telegram (`TELEGRAM_ALLOWED_CHAT_IDS`)**: `/status`, `/policy`, `/mode <block|alert_only>`, `/add_domain <dominio>`, `/remove_domain <dominio>`, `/add_rule <id> <block|alert_only> <regex>`, `/remove_rule <id>`.
@@ -252,7 +252,7 @@ docker compose -f deployments/docker-compose.yml ps
 - [policy.schema.json](contracts/schemas/policy.schema.json) — Schema JSON Draft 2020-12 da política
 - [rule.schema.json](contracts/schemas/rule.schema.json) — Schema JSON Draft 2020-12 da regra RE2
 - [security-alert.schema.json](contracts/schemas/security-alert.schema.json) — Schema JSON Draft 2020-12 do evento de alerta
-- [c2-api.yaml](specs/001-endpoint-dlp-swg/contracts/c2-api.yaml) — OpenAPI 3.0.3 da API REST do C2
+- [c2-api.yaml](specs/001-endpoint-dlp-swg/contracts/c2-api.yaml) — OpenAPI 3.0.3 da API REST do Control Plane
 - [telegram-bot.md](specs/001-endpoint-dlp-swg/contracts/telegram-bot.md) — Formato de alertas e comandos SOC
 
 ```bash

@@ -48,7 +48,7 @@ func TestWebHandlerSecurityHeadersAndRoutes(t *testing.T) {
 			wantStatus:      http.StatusOK,
 			wantContentType: "text/html; charset=utf-8",
 			wantCacheCtrl:   "no-store",
-			wantBodyContain: "ONI // C2",
+			wantBodyContain: "ONI // CONTROL PLANE",
 		},
 		{
 			name:            "GET styles.css",

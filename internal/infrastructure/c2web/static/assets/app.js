@@ -107,7 +107,7 @@ async function refreshHealth() {
 
     if (topBadge) {
       topBadge.className = "badge badge-ok";
-      topBadge.textContent = "C2: ok";
+      topBadge.textContent = "Control Plane: ok";
     }
     if (topVer) topVer.textContent = verLabel;
   } catch {
@@ -119,7 +119,7 @@ async function refreshHealth() {
     if (loginVer) loginVer.textContent = "";
     if (topBadge) {
       topBadge.className = "badge badge-danger";
-      topBadge.textContent = "C2: offline";
+      topBadge.textContent = "Control Plane: offline";
     }
     if (topVer) topVer.textContent = "";
   }
@@ -163,8 +163,8 @@ function handleAuthErrorIfApplicable(err) {
   if (err && (err.status === 401 || err.status === 403)) {
     const msg =
       err.status === 403
-        ? "Credencial sem permissão administrativa no C2. Informe o C2_ADMIN_TOKEN."
-        : "Sessão expirada ou credencial administrativa recusada pelo C2. Autentique-se novamente.";
+        ? "Credencial sem permissão administrativa no Control Plane. Informe o C2_ADMIN_TOKEN."
+        : "Sessão expirada ou credencial administrativa recusada pelo Control Plane. Autentique-se novamente.";
     logout(msg);
     return true;
   }
@@ -178,7 +178,7 @@ async function handleLoginSubmit(event) {
   const token = input.value.trim();
 
   if (!token) {
-    setBanner($("login-error"), "danger", "Informe a credencial administrativa do C2.");
+    setBanner($("login-error"), "danger", "Informe a credencial administrativa do Control Plane.");
     return;
   }
 
@@ -197,7 +197,7 @@ async function handleLoginSubmit(event) {
     setBanner(
       $("login-error"),
       "danger",
-      "Não foi possível comunicar com o servidor C2. Verifique se o serviço está ativo."
+      "Não foi possível comunicar com o Control Plane. Verifique se o serviço está ativo."
     );
   } finally {
     submitBtn.disabled = false;
@@ -326,7 +326,7 @@ async function loadAlertsFromServer() {
     setBanner(
       errBanner,
       "danger",
-      err.message || "Não foi possível consultar os alertas no C2."
+      err.message || "Não foi possível consultar os alertas no Control Plane."
     );
   }
 }
@@ -353,7 +353,7 @@ function renderAlertsTable() {
       state.alertsFilters.action !== "";
     emptyBox.textContent = hasFilter
       ? "Nenhum alerta corresponde aos filtros aplicados. Limpe os filtros ou ajuste a busca."
-      : "Nenhum alerta de segurança registrado no C2 até o momento.";
+      : "Nenhum alerta de segurança registrado no Control Plane até o momento.";
     return;
   }
 
@@ -479,7 +479,7 @@ async function loadPolicyFromServer({ keepDraftIfDirty = false } = {}) {
     renderOverview();
   } catch (err) {
     if (handleAuthErrorIfApplicable(err)) return;
-    setBanner(feedback, "danger", err.message || "Falha ao carregar a política ativa do C2.");
+    setBanner(feedback, "danger", err.message || "Falha ao carregar a política ativa do Control Plane.");
   }
 }
 
@@ -518,7 +518,7 @@ function renderPolicyEditor() {
     discardBtn.disabled = false;
   } else {
     dirtyBadge.className = "badge badge-ok";
-    dirtyBadge.textContent = "Sincronizada com C2";
+    dirtyBadge.textContent = "Sincronizada com Control Plane";
     discardBtn.disabled = true;
   }
 
@@ -735,7 +735,7 @@ function handleRunSimulation() {
   } else if (result.finalAction === "block") {
     verdictLine.appendChild(el("span", "badge badge-danger", "block (HTTP 403 Forbidden)"));
   } else if (result.finalAction === "alert_only") {
-    verdictLine.appendChild(el("span", "badge badge-warn", "alert_only (envio intacto + alerta C2)"));
+    verdictLine.appendChild(el("span", "badge badge-warn", "alert_only (envio intacto + alerta Control Plane)"));
   } else {
     verdictLine.appendChild(el("span", "badge badge-ok", "allow (nenhuma regra acionada)"));
   }
@@ -786,13 +786,13 @@ async function handleOpenPublishModal() {
       setBanner(
         conflictBox,
         "danger",
-        `Conflito detectado: a política no C2 foi atualizada externamente para "${check.policy.version}" (você iniciou editando "${state.loadedVersion}"). Recarregue para não sobrescrever ou confirme explicitamente a substituição.`
+        `Conflito detectado: a política no Control Plane foi atualizada externamente para "${check.policy.version}" (você iniciou editando "${state.loadedVersion}"). Recarregue para não sobrescrever ou confirme explicitamente a substituição.`
       );
       reloadConflictBtn.classList.remove("hidden");
     }
   } catch (err) {
     if (handleAuthErrorIfApplicable(err)) return;
-    setBanner(feedback, "danger", err.message || "Falha ao verificar versão atual no C2.");
+    setBanner(feedback, "danger", err.message || "Falha ao verificar versão atual no Control Plane.");
     return;
   }
 
@@ -904,7 +904,7 @@ async function handleConfirmPublish() {
     setBanner(
       feedback,
       "success",
-      `Política "${published.version}" publicada com sucesso e ativa no cache do C2.`
+      `Política "${published.version}" publicada com sucesso e ativa no cache do Control Plane.`
     );
   } catch (err) {
     closePublishModal();
@@ -913,7 +913,7 @@ async function handleConfirmPublish() {
     setBanner(
       feedback,
       "danger",
-      `Publicação rejeitada pelo C2 (rascunho preservado): ${err.message}`
+      `Publicação rejeitada pelo Control Plane (rascunho preservado): ${err.message}`
     );
   } finally {
     confirmBtn.disabled = false;
@@ -948,7 +948,7 @@ function applyJSONTextToDraft(rawText) {
   setBanner(
     $("policy-feedback-banner"),
     "info",
-    "JSON aplicado ao rascunho visual. Revise as alterações e clique em 'Publicar Política' para enviar ao C2."
+    "JSON aplicado ao rascunho visual. Revise as alterações e clique em 'Publicar Política' para enviar ao Control Plane."
   );
 }
 
@@ -1078,7 +1078,7 @@ function bindEvents() {
     setBanner(
       $("policy-feedback-banner"),
       "info",
-      "Política recarregada com a versão mais recente do C2."
+      "Política recarregada com a versão mais recente do Control Plane."
     );
   });
 

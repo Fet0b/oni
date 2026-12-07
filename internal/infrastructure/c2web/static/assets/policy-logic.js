@@ -158,7 +158,7 @@ export function simulatePolicy(policy, sampleDomain, sampleText) {
   for (const rule of (policy && policy.regex_rules) || []) {
     const caveats = detectRE2Caveats(rule.pattern);
     if (caveats.length > 0) {
-      warnings.push(`Regra ${rule.id}: ${caveats.join("; ")}. Validação definitiva ocorre no C2.`);
+      warnings.push(`Regra ${rule.id}: ${caveats.join("; ")}. Validação definitiva ocorre no Control Plane.`);
       continue;
     }
 
@@ -210,9 +210,9 @@ export function suggestNextVersion(currentVersion) {
   const now = new Date();
   const pad = (n) => String(n).padStart(2, "0");
   const stamp = `${now.getUTCFullYear()}${pad(now.getUTCMonth() + 1)}${pad(now.getUTCDate())}T${pad(now.getUTCHours())}${pad(now.getUTCMinutes())}${pad(now.getUTCSeconds())}Z`;
-  let candidate = `${stamp}-c2`;
+  let candidate = `${stamp}-cp`;
   if (candidate === currentVersion) {
-    candidate = `${stamp}-c2-2`;
+    candidate = `${stamp}-cp-2`;
   }
   return candidate;
 }
