@@ -234,7 +234,17 @@ curl.exe -I https://example.com
 | `--bootstrap-policy` / `C2_BOOTSTRAP_POLICY` | `configs/policy.example.json` | Política semente aplicada caso o banco esteja vazio |
 | `--telegram-token` / `TELEGRAM_BOT_TOKEN` | — | Token do Bot Telegram (opcional) |
 | `--telegram-chat-ids` / `TELEGRAM_ALLOWED_CHAT_IDS` | — | *Allowlist* de `chat_id`s separados por vírgula |
+| `--web-ui` / `C2_WEB_UI` | `true` | Habilita (`true`) ou desabilita (`false`) a interface web administrativa do SOC |
+| `--web-listen` / `C2_WEB_LISTEN` | `""` | Endereço dedicado exclusivo do SOC (ex.: `127.0.0.1:9091`); vazio usa a mesma porta de `--listen` |
 | `--healthcheck` | `false` | Sonda local em `/healthz` (sai `0` se saudável, `1` se falhar) para uso em contêineres *distroless* |
+
+### Interface Web do C2 (Console SOC)
+
+O binário `anjo-c2` embute uma interface web administrativa autocontida (zero dependências externas ou CDN) consumindo diretamente os endpoints REST `/healthz`, `/api/v1/policy` e `/api/v1/alerts`:
+
+- **Acesso padrão**: abra `http://127.0.0.1:9090/` no navegador e autentique-se com o **`C2_ADMIN_TOKEN`** (tokens de agente são recusados com `403`). A sessão permanece ativa na aba atual (sobrevive a `F5`) e é descartada ao sair ou fechar a aba.
+- **Recursos SOC**: painel de saúde e política ativa, consulta/filtragem de alertas com busca local e exportação segura (CSV anti-*formula injection* e JSON), editor visual de domínios/regras com simulador local, detecção de conflito via `ETag`/`If-None-Match`, resumo de alterações pré-publicação e importação/exportação JSON.
+- **Isolamento em produção**: use `--web-listen 127.0.0.1:9091` para remover a interface web da porta exposta aos agentes (`--listen`) e servir o console SOC exclusivamente em loopback/VPN, ou `--web-ui=false` para desabilitá-la completamente.
 
 ### Comandos do Bot Telegram (SOC)
 

@@ -22,10 +22,19 @@ import (
 	"github.com/Fet0b/anjo/internal/application"
 	"github.com/Fet0b/anjo/internal/domain"
 	"github.com/Fet0b/anjo/internal/infrastructure/c2api"
+	"github.com/Fet0b/anjo/internal/infrastructure/c2web"
 	"github.com/Fet0b/anjo/internal/infrastructure/cache"
 	"github.com/Fet0b/anjo/internal/infrastructure/storage"
 	"github.com/Fet0b/anjo/internal/infrastructure/storage/postgres"
 	"github.com/Fet0b/anjo/internal/infrastructure/telegram"
+)
+
+type webExposureMode string
+
+const (
+	webModeDisabled   webExposureMode = "disabled"
+	webModeIntegrated webExposureMode = "integrated"
+	webModeDedicated  webExposureMode = "dedicated"
 )
 
 func main() {
@@ -36,6 +45,8 @@ func main() {
 	bootstrapPolicy := flag.String("bootstrap-policy", envOrDefault("C2_BOOTSTRAP_POLICY", "configs/policy.example.json"), "Política JSON inicial caso o banco esteja vazio (ou env C2_BOOTSTRAP_POLICY)")
 	telegramToken := flag.String("telegram-token", os.Getenv("TELEGRAM_BOT_TOKEN"), "Token do Bot do Telegram (ou env TELEGRAM_BOT_TOKEN)")
 	telegramChats := flag.String("telegram-chat-ids", os.Getenv("TELEGRAM_ALLOWED_CHAT_IDS"), "Lista de chat_ids autorizados separados por vírgula")
+	webUI := flag.Bool("web-ui", envBoolOrDefault("C2_WEB_UI", true), "Habilita a interface web administrativa do SOC (ou env C2_WEB_UI)")
+	webListenAddr := flag.String("web-listen", envOrDefault("C2_WEB_LISTEN", ""), "Endereço HTTP dedicado à interface web do SOC (ou env C2_WEB_LISTEN; vazio = mesma porta de --listen)")
 	healthcheck := flag.Bool("healthcheck", false, "Executa verificação local em /healthz e sai com 0 (saudável) ou 1 (falha)")
 	flag.Parse()
 
@@ -158,25 +169,66 @@ func main() {
 		Logger:       logger,
 	})
 
+	var webHandler http.Handler
+	if *webUI {
+		var webErr error
+		webHandler, webErr = c2web.NewHandler()
+		if webErr != nil {
+			logger.Error("failed initializing embedded c2 web ui", "err", webErr)
+			os.Exit(1)
+		}
+	}
+
+	mainHandler, dedicatedHandler, webMode := buildC2Handlers(router, webHandler, *webUI, *listenAddr, *webListenAddr)
+
 	srv := &http.Server{
 		Addr:              *listenAddr,
-		Handler:           router,
+		Handler:           mainHandler,
 		ReadHeaderTimeout: 15 * time.Second,
 	}
 
+	var webSrv *http.Server
+	if dedicatedHandler != nil {
+		webSrv = &http.Server{
+			Addr:              strings.TrimSpace(*webListenAddr),
+			Handler:           dedicatedHandler,
+			ReadHeaderTimeout: 15 * time.Second,
+		}
+	}
+
+	// Em Go, múltiplos http.Server podem compartilhar exatamente as mesmas instâncias
+	// em memória (PolicyCache, ManagePolicy, IngestAlert) rodando em goroutines
+	// independentes e sendo encerrados em conjunto via context.Context + Shutdown.
 	go func() {
-		logger.Info("anjo-c2 control plane listening", "addr", *listenAddr, "policy_version", activePolicy.Version)
+		logger.Info("anjo-c2 control plane listening",
+			"addr", *listenAddr,
+			"policy_version", activePolicy.Version,
+			"web_ui_mode", string(webMode),
+		)
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			logger.Error("c2 server stopped unexpectedly", "err", err)
 			stop()
 		}
 	}()
 
+	if webSrv != nil {
+		go func() {
+			logger.Info("anjo-c2 dedicated SOC web console listening", "web_addr", webSrv.Addr)
+			if err := webSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				logger.Error("c2 dedicated web server stopped unexpectedly", "err", err)
+				stop()
+			}
+		}()
+	}
+
 	<-ctx.Done()
 	logger.Info("shutting down c2 gracefully...")
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	_ = srv.Shutdown(shutdownCtx)
+	if webSrv != nil {
+		_ = webSrv.Shutdown(shutdownCtx)
+	}
 	bgWG.Wait()
 }
 
@@ -207,6 +259,54 @@ func envOrDefault(key, fallback string) string {
 		return v
 	}
 	return fallback
+}
+
+// envBoolOrDefault interpreta booleanos de ambiente (true/false/1/0) com fallback seguro.
+func envBoolOrDefault(key string, fallback bool) bool {
+	raw := strings.TrimSpace(os.Getenv(key))
+	if raw == "" {
+		return fallback
+	}
+	parsed, err := strconv.ParseBool(raw)
+	if err != nil {
+		return fallback
+	}
+	return parsed
+}
+
+// resolveWebExposureMode determina o modo operacional da interface web a partir
+// da habilitação e dos endereços de escuta configurados.
+func resolveWebExposureMode(enabled bool, apiListen, webListen string) webExposureMode {
+	if !enabled {
+		return webModeDisabled
+	}
+	apiNorm := strings.TrimSpace(apiListen)
+	webNorm := strings.TrimSpace(webListen)
+	if webNorm == "" || webNorm == apiNorm {
+		return webModeIntegrated
+	}
+	return webModeDedicated
+}
+
+// buildC2Handlers monta os handlers HTTP dos listeners principal e dedicado ao SOC
+// garantindo que o listener principal nunca exponha a interface web nos modos
+// disabled e dedicated.
+func buildC2Handlers(
+	apiHandler http.Handler,
+	webHandler http.Handler,
+	enabled bool,
+	apiListen string,
+	webListen string,
+) (mainHandler, dedicatedHandler http.Handler, mode webExposureMode) {
+	mode = resolveWebExposureMode(enabled, apiListen, webListen)
+	switch mode {
+	case webModeDisabled:
+		return apiHandler, nil, webModeDisabled
+	case webModeDedicated:
+		return apiHandler, c2web.NewCompositeHandler(apiHandler, webHandler), webModeDedicated
+	default:
+		return c2web.NewCompositeHandler(apiHandler, webHandler), nil, webModeIntegrated
+	}
 }
 
 // healthcheckURL converte um endereço de escuta (ex.: ":9090" ou "0.0.0.0:9090")

@@ -1,0 +1,86 @@
+// Busca textual local e exportação segura (CSV anti-formula-injection e JSON)
+// sobre os alertas carregados da API do C2.
+
+const FORMULA_LEADING_CHARS = new Set(["=", "+", "-", "@", "\t", "\r"]);
+
+/**
+ * Filtra localmente os alertas já retornados pelo servidor sem perder
+ * os filtros aplicados na consulta da API.
+ */
+export function filterAlertsLocally(alerts, rawQuery) {
+  const list = Array.isArray(alerts) ? alerts : [];
+  const q = String(rawQuery || "").trim().toLowerCase();
+  if (!q) {
+    return list;
+  }
+
+  return list.filter((item) => {
+    const ruleText = Array.isArray(item.rule_ids) ? item.rule_ids.join(" ") : "";
+    const fields = [
+      item.id,
+      item.username,
+      item.hostname,
+      item.url,
+      item.policy_version,
+      item.action,
+      item.masked_snippet,
+      ruleText,
+    ];
+    return fields.some((val) => String(val || "").toLowerCase().includes(q));
+  });
+}
+
+/**
+ * Neutraliza valores que iniciam com caracteres interpretados como fórmula por
+ * planilhas (Excel/LibreOffice/Sheets) e aplica escape RFC 4180.
+ */
+export function sanitizeCSVCell(value) {
+  let str = String(value === undefined || value === null ? "" : value);
+  if (str.length > 0 && FORMULA_LEADING_CHARS.has(str[0])) {
+    str = `'${str}`;
+  }
+  const escaped = str.replace(/"/g, '""');
+  return `"${escaped}"`;
+}
+
+/**
+ * Serializa os alertas visíveis para CSV seguro preservando o masked_snippet.
+ */
+export function alertsToCSV(alerts) {
+  const headers = [
+    "id",
+    "timestamp",
+    "action",
+    "username",
+    "hostname",
+    "policy_version",
+    "rule_ids",
+    "url",
+    "masked_snippet",
+  ];
+  const lines = [headers.join(",")];
+
+  for (const alert of alerts || []) {
+    const row = [
+      sanitizeCSVCell(alert.id),
+      sanitizeCSVCell(alert.timestamp),
+      sanitizeCSVCell(alert.action),
+      sanitizeCSVCell(alert.username),
+      sanitizeCSVCell(alert.hostname),
+      sanitizeCSVCell(alert.policy_version),
+      sanitizeCSVCell(Array.isArray(alert.rule_ids) ? alert.rule_ids.join("|") : ""),
+      sanitizeCSVCell(alert.url),
+      sanitizeCSVCell(alert.masked_snippet),
+    ];
+    lines.push(row.join(","));
+  }
+
+  return `${lines.join("\r\n")}\r\n`;
+}
+
+/**
+ * Serializa os alertas visíveis para JSON formatado mantendo o mascaramento.
+ */
+export function alertsToJSON(alerts) {
+  return `${JSON.stringify(alerts || [], null, 2)}\n`;
+}
