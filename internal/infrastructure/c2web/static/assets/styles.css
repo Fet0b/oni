@@ -1,25 +1,24 @@
 :root {
-  --bg: #060a08;
-  --surface: #0b120e;
-  --surface-alt: #111c16;
-  --surface-deep: #040806;
-  --border: #1e3328;
-  --border-strong: #2b4c3b;
-  --text: #e6f4ec;
-  --muted: #7c9a89;
-  --primary: #34d399;
-  --primary-strong: #10b981;
-  --primary-hover: #059669;
-  --amber: #fbbf24;
-  --amber-strong: #f59e0b;
+  --bg: #07060b;
+  --surface: #0e0c16;
+  --surface-alt: #171326;
+  --surface-deep: #040307;
+  --border: #2a2240;
+  --border-strong: #433466;
+  --text: #ffffff;
+  --muted: #9e96b8;
+  --primary: #c084fc;
+  --primary-strong: #8b5cf6;
+  --primary-hover: #a855f7;
+  --accent: #ffffff;
   --danger: #f87171;
   --danger-bg: rgba(239, 68, 68, 0.14);
-  --warn: #fbbf24;
-  --warn-bg: rgba(245, 158, 11, 0.14);
-  --success: #34d399;
-  --success-bg: rgba(16, 185, 129, 0.14);
-  --info: #2dd4bf;
-  --info-bg: rgba(45, 212, 191, 0.12);
+  --warn: #e879f9;
+  --warn-bg: rgba(232, 121, 249, 0.14);
+  --success: #c084fc;
+  --success-bg: rgba(168, 85, 247, 0.16);
+  --info: #ffffff;
+  --info-bg: rgba(255, 255, 255, 0.08);
   --radius: 4px;
   --font-mono: ui-monospace, "JetBrains Mono", "Fira Code", SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   --font-sans: var(--font-mono);
@@ -35,8 +34,8 @@ body {
   padding: 0;
   background-color: var(--bg);
   background-image:
-    linear-gradient(to right, rgba(16, 185, 129, 0.035) 1px, transparent 1px),
-    linear-gradient(to bottom, rgba(16, 185, 129, 0.035) 1px, transparent 1px);
+    linear-gradient(to right, rgba(139, 92, 246, 0.045) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(139, 92, 246, 0.045) 1px, transparent 1px);
   background-size: 28px 28px;
   color: var(--text);
   font-family: var(--font-sans);
@@ -51,7 +50,7 @@ code,
 }
 
 code {
-  color: var(--amber);
+  color: var(--primary);
 }
 
 .hidden {
@@ -114,7 +113,7 @@ textarea {
 
 input::placeholder,
 textarea::placeholder {
-  color: #536e5f;
+  color: #6b6385;
 }
 
 input:focus,
@@ -159,12 +158,12 @@ button:focus-visible {
 .btn-primary {
   background: var(--primary-strong);
   border-color: var(--primary);
-  color: #04110b;
+  color: #ffffff;
 }
 
 .btn-primary:hover:not(:disabled) {
-  background: var(--primary);
-  border-color: #6ee7b7;
+  background: var(--primary-hover);
+  border-color: #d8b4fe;
 }
 
 .btn-outline {
@@ -184,7 +183,7 @@ button:focus-visible {
 
 .btn-ghost:hover:not(:disabled) {
   color: var(--text);
-  background: rgba(16, 185, 129, 0.1);
+  background: rgba(139, 92, 246, 0.12);
 }
 
 .btn-danger-ghost {
@@ -220,7 +219,7 @@ button:focus-visible {
 
 .badge-ok {
   background: var(--success-bg);
-  border-color: rgba(52, 211, 153, 0.45);
+  border-color: rgba(192, 132, 252, 0.45);
   color: var(--success);
 }
 
@@ -232,13 +231,13 @@ button:focus-visible {
 
 .badge-warn {
   background: var(--warn-bg);
-  border-color: rgba(251, 191, 36, 0.45);
-  color: var(--amber);
+  border-color: rgba(232, 121, 249, 0.45);
+  color: var(--warn);
 }
 
 .badge-info {
   background: var(--info-bg);
-  border-color: rgba(45, 212, 191, 0.45);
+  border-color: rgba(255, 255, 255, 0.35);
   color: var(--info);
 }
 
@@ -257,20 +256,20 @@ button:focus-visible {
 
 .alert-warn {
   background: var(--warn-bg);
-  border-color: rgba(251, 191, 36, 0.45);
-  color: #fde68a;
+  border-color: rgba(232, 121, 249, 0.45);
+  color: #f5d0fe;
 }
 
 .alert-info {
   background: var(--info-bg);
-  border-color: rgba(45, 212, 191, 0.45);
-  color: #99f6e4;
+  border-color: rgba(255, 255, 255, 0.25);
+  color: #ffffff;
 }
 
 .alert-success {
   background: var(--success-bg);
-  border-color: rgba(52, 211, 153, 0.45);
-  color: #a7f3d0;
+  border-color: rgba(192, 132, 252, 0.45);
+  color: #e9d5ff;
 }
 
 /* Login */
@@ -293,7 +292,7 @@ button:focus-visible {
   display: flex;
   flex-direction: column;
   gap: 18px;
-  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.65), 0 0 28px rgba(16, 185, 129, 0.08);
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.72), 0 0 32px rgba(139, 92, 246, 0.12);
 }
 
 .brand-header {
@@ -372,7 +371,7 @@ button:focus-visible {
   position: sticky;
   top: 0;
   z-index: 20;
-  background: rgba(11, 18, 14, 0.96);
+  background: rgba(14, 12, 22, 0.96);
   border-bottom: 1px solid var(--border-strong);
   padding: 10px 20px;
   display: flex;
@@ -395,14 +394,14 @@ button:focus-visible {
   font-size: 14px;
   line-height: 1.2;
   letter-spacing: 0.08em;
-  color: var(--primary);
+  color: var(--text);
 }
 
 .topbar-sub {
   display: block;
   font-size: 10.5px;
   letter-spacing: 0.12em;
-  color: var(--amber);
+  color: var(--primary);
 }
 
 .nav-tabs {
@@ -426,11 +425,11 @@ button:focus-visible {
 
 .nav-tab:hover {
   color: var(--text);
-  background: rgba(16, 185, 129, 0.08);
+  background: rgba(139, 92, 246, 0.1);
 }
 
 .nav-tab.active {
-  color: var(--primary);
+  color: var(--text);
   background: var(--surface-alt);
   border-color: var(--border-strong);
   box-shadow: inset 0 -2px 0 var(--primary-strong);
@@ -477,7 +476,7 @@ button:focus-visible {
 
 .section-header h2::before {
   content: "> ";
-  color: var(--amber);
+  color: var(--primary-strong);
 }
 
 .section-header p {
@@ -599,7 +598,7 @@ button:focus-visible {
 }
 
 .data-table tbody tr:hover {
-  background: rgba(16, 185, 129, 0.06);
+  background: rgba(139, 92, 246, 0.08);
 }
 
 .cell-truncate {
@@ -720,7 +719,7 @@ button:focus-visible {
   font-size: 12px;
   line-height: 1.45;
   background: var(--surface-deep);
-  color: #a7f3d0;
+  color: #e9d5ff;
 }
 
 /* Modais */
@@ -728,7 +727,7 @@ button:focus-visible {
   position: fixed;
   inset: 0;
   z-index: 50;
-  background: rgba(3, 6, 4, 0.84);
+  background: rgba(4, 3, 7, 0.85);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -742,13 +741,13 @@ button:focus-visible {
   overflow-y: auto;
   background: var(--surface);
   border: 1px solid var(--border-strong);
-  border-top: 2px solid var(--amber-strong);
+  border-top: 2px solid var(--primary-strong);
   border-radius: var(--radius);
   padding: 20px;
   display: flex;
   flex-direction: column;
   gap: 14px;
-  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.75);
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.78), 0 0 32px rgba(139, 92, 246, 0.12);
 }
 
 .modal-header,

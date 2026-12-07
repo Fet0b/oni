@@ -41,16 +41,15 @@ func renderBlockPageHTML(ruleID, host string) string {
   <style>
     :root {
       color-scheme: dark;
-      --bg: #060a08;
-      --surface: #0b120e;
-      --surface-deep: #040806;
-      --border: #1e3328;
-      --border-strong: #2b4c3b;
-      --text: #e6f4ec;
-      --muted: #7c9a89;
-      --emerald: #34d399;
-      --emerald-strong: #10b981;
-      --amber: #fbbf24;
+      --bg: #07060b;
+      --surface: #0e0c16;
+      --surface-deep: #040307;
+      --border: #2a2240;
+      --border-strong: #433466;
+      --text: #ffffff;
+      --muted: #9e96b8;
+      --purple-light: #c084fc;
+      --purple-strong: #8b5cf6;
       --danger: #f87171;
     }
     * { box-sizing: border-box; }
@@ -63,8 +62,8 @@ func renderBlockPageHTML(ruleID, host string) string {
       padding: 20px;
       background-color: var(--bg);
       background-image:
-        linear-gradient(to right, rgba(16, 185, 129, 0.04) 1px, transparent 1px),
-        linear-gradient(to bottom, rgba(16, 185, 129, 0.04) 1px, transparent 1px);
+        linear-gradient(to right, rgba(139, 92, 246, 0.045) 1px, transparent 1px),
+        linear-gradient(to bottom, rgba(139, 92, 246, 0.045) 1px, transparent 1px);
       background-size: 28px 28px;
       color: var(--text);
       font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
@@ -75,10 +74,10 @@ func renderBlockPageHTML(ruleID, host string) string {
       max-width: 620px;
       background: var(--surface);
       border: 1px solid var(--border-strong);
-      border-top: 3px solid var(--amber);
+      border-top: 3px solid var(--purple-strong);
       border-radius: 4px;
       padding: 24px;
-      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.72), 0 0 28px rgba(16, 185, 129, 0.08);
+      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.78), 0 0 32px rgba(139, 92, 246, 0.14);
     }
     .header {
       display: flex;
@@ -93,7 +92,7 @@ func renderBlockPageHTML(ruleID, host string) string {
       font-size: 13px;
       font-weight: 700;
       letter-spacing: 0.08em;
-      color: var(--emerald);
+      color: var(--text);
     }
     .badge {
       display: inline-block;
@@ -114,7 +113,7 @@ func renderBlockPageHTML(ruleID, host string) string {
     }
     h1::before {
       content: "> ";
-      color: var(--amber);
+      color: var(--purple-light);
     }
     .lead {
       margin: 0 0 18px;
@@ -126,7 +125,7 @@ func renderBlockPageHTML(ruleID, host string) string {
       padding: 14px 16px;
       background: var(--surface-deep);
       border: 1px solid var(--border);
-      border-left: 3px solid var(--emerald-strong);
+      border-left: 3px solid var(--purple-strong);
       border-radius: 4px;
       display: grid;
       grid-template-columns: 120px 1fr;
@@ -146,11 +145,11 @@ func renderBlockPageHTML(ruleID, host string) string {
       font-weight: 700;
     }
     .rule-val {
-      color: var(--amber);
+      color: var(--purple-light);
       font-weight: 700;
     }
     .host-val {
-      color: var(--emerald);
+      color: var(--text);
     }
     .note {
       margin: 18px 0 0;
