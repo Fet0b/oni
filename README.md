@@ -2,91 +2,98 @@
 
 ![Oni — Endpoint DLP & Local SWG](docs/assets/oni-banner.png)
 
-**Proteção de saída web em Go puro: decisão 100% local, inspeção TLS seletiva, fila offline `bbolt` e Plano de Controle centralizado.**
+**Blueprint Técnico — Endpoint DLP & Local Secure Web Gateway (SWG) em Go puro (`CGO_ENABLED=0`) com inspeção TLS local, interceptação transparente WinDivert, fila offline `bbolt` e Plano de Controle `cmd/c2`.**
 
-[![Go Version](https://img.shields.io/badge/Go-1.25%2B-8B5CF6?style=flat-square&logo=go&logoColor=white)](https://go.dev/)
-[![CGO](https://img.shields.io/badge/CGO-0%20(Pure%20Go)-111118?style=flat-square&labelColor=07060B&color=8B5CF6)](#instala%C3%A7%C3%A3o)
-[![Architecture](https://img.shields.io/badge/Architecture-DDD%20Modular-C084FC?style=flat-square&labelColor=111118)](#arquitetura-e-refer%C3%AAncias)
-[![Theme](https://img.shields.io/badge/Theme-Purple%20Editorial-FFFFFF?style=flat-square&labelColor=8B5CF6)](#oni-em-a%C3%A7%C3%A3o)
-[![Tests](https://img.shields.io/badge/Tests-Race%20%2B%20E2E-8B5CF6?style=flat-square&labelColor=07060B)](#port%C3%B5es-de-qualidade)
+[![Go Version](https://img.shields.io/badge/Go-1.25%2B-8B5CF6?style=for-the-badge&logo=go&logoColor=white)](https://go.dev/)
+[![CGO](https://img.shields.io/badge/CGO-0%20Pure%20Go-07060B?style=for-the-badge&labelColor=8B5CF6)](#compila%C3%A7%C3%A3o-e-execu%C3%A7%C3%A3o)
+[![Architecture](https://img.shields.io/badge/DDD-Strict%20Boundaries-C084FC?style=for-the-badge&labelColor=07060B)](#arquitetura-ddd-e-fluxo-em-tempo-de-execu%C3%A7%C3%A3o)
+[![Blueprint](https://img.shields.io/badge/Mode-Cyber%20Ops%20Blueprint-FFFFFF?style=for-the-badge&labelColor=8B5CF6)](#ficha-t%C3%A9cnica-da-plataforma)
 
-[Oni em Ação](#oni-em-a%C3%A7%C3%A3o) •
-[Destaques](#por-que-oni) •
-[Quick Start](#quick-start-em-2-passos) •
-[Topologia](#topologia-de-deploy) •
-[Referências Técnicas](#arquitetura-e-refer%C3%AAncias)
+[Ficha Técnica](#ficha-t%C3%A9cnica-da-plataforma) •
+[Modos de Interceptação](#modos-de-intercepta%C3%A7%C3%A3o-comparativo) •
+[Telemetria ao Vivo](#telemetria--inspe%C3%A7%C3%A3o-em-tempo-real) •
+[Arquitetura DDD](#arquitetura-ddd-e-fluxo-em-tempo-de-execu%C3%A7%C3%A3o) •
+[Operação & Flags](#opera%C3%A7%C3%A3o-e-flags) •
+[Contratos & CI](#contratos-e-port%C3%B5es-de-qualidade)
 
 </div>
 
 ---
 
-## Oni em Ação
+## Ficha Técnica da Plataforma
+
+| Componente | Papel no Sistema | Stack / Contrato |
+|------------|------------------|------------------|
+| **`cmd/agent`** (`anjo-agent`) | Data Plane local na estação (decisão 100% em RAM) | Go puro (`CGO_ENABLED=0`), `sync.RWMutex`, RE2 pré-compiladas, Root CA dinâmica |
+| **Motor MITM (`proxy`)** | Inspeção HTTP/HTTPS, restauração de `r.Body` (até `2 MB` via `io.MultiReader`) e `403` adaptativo | `net/http` + `bufio` + `crypto/tls` + negociação `Accept` (HTML/texto) |
+| **Driver Transparente (`windivert`)** | DNAT/SNAT portas `80`/`443` no Windows sem proxy no navegador | `WinDivert.dll` via `windows.NewLazyDLL`, `LAYER_FLOW` (PID guard) + Fail-Open |
+| **Outbox Offline (`storage`)** | Persistência resiliente de alertas e cache da última política válida | `go.etcd.io/bbolt` FIFO *store-and-forward* (`DELETE` pós-`202 Accepted`) |
+| **`cmd/c2`** (`anjo-c2`) | Control Plane centralizado, API REST, Console SOC e Bot Telegram | PostgreSQL 16 (`pgx/v5`), cache write-through `ETag`/`304`, SPA `//go:embed` |
+
+> **Nota de compatibilidade**: A identidade visual da interface e documentação adota o nome **Oni**, preservando o módulo Go (`github.com/Fet0b/anjo`), os nomes dos binários (`anjo-agent`, `anjo-c2`) e as variáveis de ambiente (`ANJO_C2_URL`, `C2_*`).
+
+---
+
+## Modos de Interceptação (Comparativo)
+
+| Critério | Proxy Explícito (`--listen 127.0.0.1:8080`) | Transparente WinDivert (`--transparent`) |
+|----------|---------------------------------------------|------------------------------------------|
+| **Configuração no SO/Navegador** | Exige configurar proxy (`HTTP_PROXY` / WinINET) | Zero configuração no navegador ou CLI |
+| **Portas Cobertas** | Qualquer porta enviada via HTTP ou `CONNECT` | Portas TCP de saída `80` (HTTP) e `443` (HTTPS/SNI) |
+| **Descoberta de Domínio** | Cabeçalho `Host` / alvo do método `CONNECT` | Cabeçalho `Host` (HTTP) + `PeekClientHelloSNI` (TLS) + `NATTable` |
+| **Prevenção de Loop** | `Transport.Proxy = nil` | Camada `WINDIVERT_LAYER_FLOW` ignora `os.Getpid()` (`IsSelfFlow`) |
+| **Tráfego Não-TLS na 443** | Tunelado pelo `CONNECT` quando fora de inspeção | Detectado antes do handshake e tunelado bruto sem corromper bytes |
+| **Privilégios & SO** | Usuário comum (Linux / macOS / Windows) | Windows como **Administrador** + `WinDivert.dll` / `WinDivert64.sys` |
+| **Fail-Open** | Encerrar o agente fecha o socket local | Encerramento ou crash fecha handles WFP e restaura rede direta (`< 3s`) |
+
+---
+
+## Telemetria & Inspeção em Tempo Real
 
 <div align="center">
 
-![Demo animada do Oni bloqueando exfiltração e preservando bypass TLS](docs/assets/oni-demo.gif)
+![Telemetria ao vivo do Oni no Data Plane](docs/assets/oni-demo.gif)
 
 </div>
 
-- **`BLOCK 403`**: bloqueia vazamentos na borda da estação antes do envio externo, devolvendo página HTML temática para navegadores ou texto enxuto para CLIs.
-- **`ALERT_ONLY`**: preserva 100% do `r.Body` byte a byte via `io.MultiReader` e despacha alerta mascarado (`4` primeiros caracteres + `*`) sem travar a navegação.
-- **`BYPASS TLS`**: domínios em `bypass_tls_domains` (como bancos ou apps com *Certificate Pinning*) são tunelados sem quebra de TLS.
+### Matriz de Decisão do Data Plane
 
----
+| Ação / Decisão | Precedência | Efeito na Requisição | Efeito no SOC / Telemetria |
+|----------------|-------------|----------------------|----------------------------|
+| **`bypass_tls_domains`** | **1 (Máxima)** | Túnel TCP bruto sem terminar TLS (preserva certificado original e *pinning*) | Nenhum payload inspecionado |
+| **`block`** | **2** | Interrompe envio ao destino e responde **`HTTP 403 Forbidden`** (HTML tema Oni para navegadores; `text/plain` para CLI) | Enfileira alerta mascarado (`4` primeiros chars + `*`) no canal RAM → `bbolt` → C2/Telegram |
+| **`alert_only`** | **3** | Restaura `r.Body` byte a byte (`io.MultiReader`) e encaminha íntegro ao destino | Enfileira alerta mascarado assíncrono (`202 Accepted`) |
+| **`allow` / `passthrough`** | **4** | Encaminha sem alteração (`monitored_domains` vazia = inspeciona tudo fora de bypass) | Sem evento gerado |
 
-## Por que Oni?
-
-| Pilar | O que entrega na prática |
-|-------|--------------------------|
-| **Data Plane 100% Local** | Regexes RE2 pré-compiladas em cache `sync.RWMutex`: nenhuma chamada síncrona ao C2 durante a navegação. |
-| **Zero Proxy Config (WinDivert)** | No Windows (`--transparent`), captura portas `80`/`443` via SNI com prevenção de loop por PID e *Fail-Open* imediato. |
-| **Resiliência Offline (`bbolt`)** | Canal não-bloqueante em RAM + fila FIFO persistente em disco com entrega `store-and-forward` pós-`202 Accepted`. |
-| **Controle Centralizado (`cmd/c2`)** | PostgreSQL, cache write-through com `ETag`/`304`, Console Web SOC embutido (`//go:embed`) e Bot Telegram. |
-
-> **Nota de compatibilidade**: A identidade visual da plataforma é **Oni**; o módulo Go (`github.com/Fet0b/anjo`), os binários (`anjo-agent`, `anjo-c2`) e as variáveis de ambiente (`ANJO_C2_URL`, `C2_*`) foram preservados para manter compatibilidade com scripts e deploys existentes.
-
----
-
-## Quick Start em 2 Passos
-
-### 1. Suba o Plano de Controle (`anjo-c2` + PostgreSQL)
+### Comandos de Validação Ponta a Ponta
 
 ```bash
-cp deployments/.env.example deployments/.env
-# Defina POSTGRES_PASSWORD, C2_AGENT_TOKEN e C2_ADMIN_TOKEN em deployments/.env
-
-docker compose -f deployments/docker-compose.yml --env-file deployments/.env up -d --build
-```
-
-### 2. Compile e inicie o Agente (`anjo-agent`)
-
-```bash
-CGO_ENABLED=0 go build -o bin/anjo-agent ./cmd/agent
-
-./bin/anjo-agent --listen 127.0.0.1:8080 \
-  --state-db ./data/agent-state.db \
-  --c2-url http://127.0.0.1:9090 \
-  --c2-token "agent-secret-token" \
-  --sync-interval 15s \
-  --ca-cert certs/ca.crt \
-  --ca-key certs/ca.key \
-  --gen-ca
-```
-
-```bash
-# Validar bloqueio 403 (CLI vs. navegador), alert_only e bypass TLS
+# 1. Bloqueio 403 texto puro (CLI / automação)
 curl -i -x http://127.0.0.1:8080 --cacert certs/ca.crt \
-  -X POST https://pastebin.com/api/api_post.php -d "secret=AKIAIOSFODNN7EXAMPLE"
+  -X POST https://pastebin.com/api/api_post.php \
+  -d "secret=AKIAIOSFODNN7EXAMPLE"
 
+# 2. Bloqueio 403 HTML tematizado (simulação de navegador via Accept: text/html)
 curl -i -H "Accept: text/html" -x http://127.0.0.1:8080 --cacert certs/ca.crt \
-  -X POST https://pastebin.com/api/api_post.php -d "secret=AKIAIOSFODNN7EXAMPLE"
+  -X POST https://pastebin.com/api/api_post.php \
+  -d "secret=AKIAIOSFODNN7EXAMPLE"
 
+# 3. Regra alert_only com restauração íntegra do r.Body
+curl -i -x http://127.0.0.1:8080 --cacert certs/ca.crt \
+  -X POST https://httpbin.org/post \
+  -d "pass=MinhaEmpresa@2026"
+
+# 4. Bypass TLS (certificado original do destino preservado)
 curl -v -x http://127.0.0.1:8080 https://update.microsoft.com
+
+# 5. Auditoria de alertas no C2 (Admin Token)
+curl -s -H "Authorization: Bearer soc-admin-token" \
+  "http://127.0.0.1:9090/api/v1/alerts?action=block&limit=10"
 ```
 
 ---
 
-## Topologia de Deploy
+## Topologia de Rede e Isolamento
 
 <div align="center">
 
@@ -94,16 +101,17 @@ curl -v -x http://127.0.0.1:8080 https://update.microsoft.com
 
 </div>
 
-A estação (**Data Plane**) inicia apenas conexões de saída para o servidor central (**Control Plane**), funcionando normalmente em **VPS com HTTPS**, **VPN Mesh (Tailscale/WireGuard)** ou **LAN Corporativa**, mesmo quando desconectada.
+| Topologia | Ligação Endpoint → Control Plane | Observações de Segurança |
+|-----------|----------------------------------|--------------------------|
+| **VPS / Cloud HTTPS** | Reverse proxy TLS (`Caddy`/`Nginx`/`Cloudflare Tunnel`) na frente de `anjo-c2` | Obrigatório fora de VPN para proteger Bearer tokens em trânsito |
+| **VPN Mesh (`Tailscale` / `WireGuard`)** | `anjo-c2` acessível apenas via IP/DNS privado da malha VPN | Ideal para homelab e equipes distribuídas sem expor portas públicas |
+| **LAN Corporativa** | Servidor interno + PostgreSQL isolado na rede privada do Docker | Console SOC pode rodar isolado em `--web-listen 127.0.0.1:9091` |
 
 ---
 
-## Arquitetura e Referências
+## Arquitetura DDD e Fluxo em Tempo de Execução
 
-<details>
-<summary><strong>Arquitetura em Tempo de Execução e Camadas DDD (Mermaid)</strong></summary>
-
-<br>
+### Runtime: Data Plane vs. Control Plane
 
 ```mermaid
 flowchart LR
@@ -140,6 +148,8 @@ flowchart LR
   Spool -->|"POST /api/v1/alerts -> 202 Accepted"| API
 ```
 
+### Regra de Dependência DDD
+
 ```mermaid
 flowchart LR
   CmdAgent["cmd/agent (Bootstrap & WinSvc)"] --> App["internal/application (Casos de Uso)"]
@@ -149,35 +159,45 @@ flowchart LR
   Infra -->|"Invoca Casos de Uso"| App
 ```
 
-</details>
+---
 
-<details>
-<summary><strong>Instalação & Cross-Compilation (Linux, macOS e Windows)</strong></summary>
+## Operação e Flags
 
-<br>
+### Compilação e Execução
 
 ```bash
 # Build local (Linux / macOS)
 CGO_ENABLED=0 go build -o bin/anjo-agent ./cmd/agent
 CGO_ENABLED=0 go build -o bin/anjo-c2 ./cmd/c2
 
-# Cross-compilation para Windows 64 bits (sem CGO)
+# Cross-compilation Linux -> Windows 64 bits (zero CGO)
 CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -o bin/anjo-agent.exe ./cmd/agent
 CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -o bin/anjo-c2.exe ./cmd/c2
 ```
 
-</details>
+#### Subir Control Plane (`anjo-c2` + PostgreSQL)
 
-<details>
-<summary><strong>Modo Transparente no Windows (WinDivert — Sem Configurar Proxy)</strong></summary>
+```bash
+cp deployments/.env.example deployments/.env
+# Edite POSTGRES_PASSWORD, C2_AGENT_TOKEN e C2_ADMIN_TOKEN
+docker compose -f deployments/docker-compose.yml --env-file deployments/.env up -d --build
+docker compose -f deployments/docker-compose.yml ps
+```
 
-<br>
+#### Subir Agente (Proxy Explícito ou Transparente Windows)
 
-- **Requisitos**: executar como **Administrador** com `WinDivert.dll` e `WinDivert64.sys` (WinDivert 2.2+) ao lado de `anjo-agent.exe` e a Root CA (`ca.crt`) instalada em `Cert:\LocalMachine\Root`.
-- **Prevenção de Loop por PID**: a camada `WINDIVERT_LAYER_FLOW` ignora 100% do tráfego originado pelo `os.Getpid()` do próprio agente.
-- **Fail-Open**: encerramento (`Ctrl+C`) ou queda abrupta fecha os handles WinDivert e restaura o tráfego direto em menos de 3s.
+```bash
+# Linux / macOS / Windows (Proxy Explícito)
+./bin/anjo-agent --listen 127.0.0.1:8080 \
+  --state-db ./data/agent-state.db \
+  --c2-url http://127.0.0.1:9090 \
+  --c2-token "agent-secret-token" \
+  --sync-interval 15s \
+  --ca-cert certs/ca.crt --ca-key certs/ca.key --gen-ca
+```
 
 ```powershell
+# Windows como Administrador (Transparente via WinDivert 2.2+ sem configurar proxy)
 .\anjo-agent.exe --transparent `
   --state-db .\data\agent-state.db `
   --policy .\policy.example.json `
@@ -186,31 +206,26 @@ CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -o bin/anjo-c2.exe ./cmd/c2
   --ca-cert .\certs\ca.crt --ca-key .\certs\ca.key --gen-ca
 ```
 
-</details>
-
-<details>
-<summary><strong>Flags Completas do Agente (<code>anjo-agent</code>) e do C2 (<code>anjo-c2</code>)</strong></summary>
-
-<br>
-
-#### `anjo-agent`
+### Flags de `anjo-agent`
 
 | Flag | Padrão | Descrição |
 |------|--------|-----------|
 | `--listen` | `127.0.0.1:8080` | Endereço TCP de escuta do proxy explícito |
 | `--policy` | `configs/policy.example.json` | Política JSON local de bootstrap/fallback |
-| `--ca-cert` / `--ca-key` | `certs/ca.crt` / `certs/ca.key` | Certificado público e chave privada da Root CA |
-| `--max-body-bytes` | `2097152` (2 MB) | Limite de inspeção do corpo (*fail-open* parcial acima disso) |
-| `--gen-ca` | `false` | Gera Root CA de desenvolvimento se os arquivos não existirem |
-| `--state-db` | `data/agent-state.db` | Banco local `bbolt` (`alerts_outbox` + `policy_cache`) |
-| `--c2-url` / `--c2-token` | `ANJO_C2_URL` / `C2_AGENT_TOKEN` | URL base e Bearer token do agente |
-| `--sync-interval` | `60s` | Polling condicional (`If-None-Match` → `304`) |
+| `--ca-cert` | `certs/ca.crt` | Certificado público da Root CA corporativa (PEM) |
+| `--ca-key` | `certs/ca.key` | Chave privada da Root CA corporativa (PEM) |
+| `--max-body-bytes` | `2097152` (2 MB) | Limite de leitura de corpo (*fail-open* parcial acima disso) |
+| `--gen-ca` | `false` | Gera par Root CA de desenvolvimento se os arquivos não existirem |
+| `--state-db` | `data/agent-state.db` *(com C2 ativo)* | Banco embarcado `bbolt` (`alerts_outbox` + `policy_cache`) |
+| `--c2-url` | `env ANJO_C2_URL` | URL base do servidor C2 (vazio = modo standalone) |
+| `--c2-token` | `env C2_AGENT_TOKEN` | Bearer token do agente |
+| `--sync-interval` | `60s` | Intervalo de polling condicional (`If-None-Match` → `304`) |
 | `--max-pending-alerts` | `10000` | Teto de alertas retidos em disco offline |
-| `--transparent` | `false` | Interceptação transparente portas `80`/`443` via WinDivert |
-| `--transparent-http-listen` | `0.0.0.0:18080` | Listener transparente HTTP local |
-| `--transparent-https-listen` | `0.0.0.0:18443` | Listener transparente HTTPS/SNI local |
+| `--transparent` | `false` | Ativa interceptação transparente portas `80`/`443` via WinDivert |
+| `--transparent-http-listen` | `0.0.0.0:18080` | Listener transparente HTTP local (porta 80) |
+| `--transparent-https-listen` | `0.0.0.0:18443` | Listener transparente HTTPS/SNI local (porta 443) |
 
-#### `anjo-c2`
+### Flags de `anjo-c2`
 
 | Flag / Env | Padrão | Descrição |
 |------------|--------|-----------|
@@ -218,51 +233,32 @@ CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -o bin/anjo-c2.exe ./cmd/c2
 | `--database-url` / `DATABASE_URL` | — | String de conexão PostgreSQL 16+ |
 | `--agent-token` / `C2_AGENT_TOKEN` | — | Bearer token dos agentes (`GET /policy`, `POST /alerts`) |
 | `--admin-token` / `C2_ADMIN_TOKEN` | — | Bearer token administrativo SOC (`PUT /policy`, `GET /alerts`) |
-| `--bootstrap-policy` / `C2_BOOTSTRAP_POLICY` | `configs/policy.example.json` | Política inicial se o banco estiver vazio |
+| `--bootstrap-policy` / `C2_BOOTSTRAP_POLICY` | `configs/policy.example.json` | Política inicial quando o banco está vazio |
 | `--telegram-token` / `TELEGRAM_BOT_TOKEN` | — | Token do Bot Telegram (opcional) |
-| `--telegram-chat-ids` / `TELEGRAM_ALLOWED_CHAT_IDS` | — | Allowlist de `chat_id`s autorizados |
+| `--telegram-chat-ids` / `TELEGRAM_ALLOWED_CHAT_IDS` | — | Allowlist de `chat_id`s separados por vírgula |
 | `--web-ui` / `C2_WEB_UI` | `true` | Habilita/desabilita o Console Web SOC |
-| `--web-listen` / `C2_WEB_LISTEN` | `""` | Endereço exclusivo do Console SOC (ex.: `127.0.0.1:9091`) |
-| `--healthcheck` | `false` | Sonda local em `/healthz` para contêineres *distroless* |
+| `--web-listen` / `C2_WEB_LISTEN` | `""` | Endereço dedicado exclusivo do Console SOC (ex.: `127.0.0.1:9091`) |
+| `--healthcheck` | `false` | Sonda em `/healthz` para contêineres *distroless* |
 
-</details>
+### Console Web SOC & Bot Telegram
 
-<details>
-<summary><strong>Console Web SOC, Bot Telegram & Lab Proxmox</strong></summary>
-
-<br>
-
-- **Console Web SOC**: acesse `http://127.0.0.1:9090/` (ou `--web-listen 127.0.0.1:9091`) e autentique com `C2_ADMIN_TOKEN`. Inclui filtros de alertas, exportação segura CSV/JSON, editor visual com simulador local RE2, detecção de conflito via `ETag` e diff pré-publicação.
-- **Comandos Telegram (Allowlist `TELEGRAM_ALLOWED_CHAT_IDS`)**:
-  - `/status` • `/policy` • `/mode <block|alert_only>`
-  - `/add_domain <dominio>` / `/remove_domain <dominio>`
-  - `/add_rule <id> <block|alert_only> <regex>` / `/remove_rule <id>`
-- **Lab Real (Proxmox + VM Windows)**: suba o `docker-compose.yml` na VM Linux, compile `anjo-agent.exe` com `GOOS=windows GOARCH=amd64`, importe `ca.crt` em `Cert:\LocalMachine\Root` e aponte `--c2-url` para o IP da VM Linux.
-
-</details>
-
-<details>
-<summary><strong>Contratos Formais e Precedência de Políticas</strong></summary>
-
-<br>
-
-1. [policy.schema.json](contracts/schemas/policy.schema.json) — Schema JSON Draft 2020-12 da política
-2. [rule.schema.json](contracts/schemas/rule.schema.json) — Schema JSON Draft 2020-12 da regra RE2
-3. [security-alert.schema.json](contracts/schemas/security-alert.schema.json) — Schema JSON Draft 2020-12 do evento de alerta
-4. [c2-api.yaml](specs/001-endpoint-dlp-swg/contracts/c2-api.yaml) — OpenAPI 3.0.3 da API REST do C2
-5. [telegram-bot.md](specs/001-endpoint-dlp-swg/contracts/telegram-bot.md) — Formato de alertas e comandos SOC
-
-**Precedência**: `bypass_tls_domains` vence sempre → `monitored_domains` vazia inspeciona tudo fora de bypass → `block` prevalece sobre `alert_only` (exceto quando `mode` global é `alert_only`).
-
-</details>
+- **Console Web (`internal/infrastructure/c2web`)**: entregue embutido no binário (`//go:embed`) com CSP restritiva (`script-src 'self'`, `style-src 'self'`), sessão restrita à aba (`C2_ADMIN_TOKEN`), consulta e exportação segura de alertas (CSV anti-*formula injection* e JSON), editor de política com simulador local RE2, controle de concorrência via `ETag` e diff pré-publicação.
+- **Comandos Telegram (`TELEGRAM_ALLOWED_CHAT_IDS`)**: `/status`, `/policy`, `/mode <block|alert_only>`, `/add_domain <dominio>`, `/remove_domain <dominio>`, `/add_rule <id> <block|alert_only> <regex>`, `/remove_rule <id>`.
 
 ---
 
-## Portões de Qualidade
+## Contratos e Portões de Qualidade
+
+- [policy.schema.json](contracts/schemas/policy.schema.json) — Schema JSON Draft 2020-12 da política
+- [rule.schema.json](contracts/schemas/rule.schema.json) — Schema JSON Draft 2020-12 da regra RE2
+- [security-alert.schema.json](contracts/schemas/security-alert.schema.json) — Schema JSON Draft 2020-12 do evento de alerta
+- [c2-api.yaml](specs/001-endpoint-dlp-swg/contracts/c2-api.yaml) — OpenAPI 3.0.3 da API REST do C2
+- [telegram-bot.md](specs/001-endpoint-dlp-swg/contracts/telegram-bot.md) — Formato de alertas e comandos SOC
 
 ```bash
+# Esteira completa obrigatória: gofmt, go vet, auditoria DDD, go test -race e builds Linux/Windows
 ./scripts/ci-local.sh
 ```
 
-- **Branches**: usar branches em *kebab-case* (`feat/<slug>`, `fix/<slug>`), sem commits diretos na `main`.
+- **Branches**: nunca commitar direto na `main`; usar branches focadas em *kebab-case* (`feat/<slug>`, `fix/<slug>`).
 - **Commits**: seguir obrigatoriamente **Conventional Commits v1.0.0**.
