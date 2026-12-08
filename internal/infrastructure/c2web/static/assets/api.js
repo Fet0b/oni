@@ -206,3 +206,80 @@ export async function fetchAlerts(token, filters = {}) {
   const items = await response.json();
   return Array.isArray(items) ? items : [];
 }
+
+/**
+ * Revela sob demanda o segredo em texto claro de um alerta (POST /api/v1/alerts/{id}/reveal),
+ * gerando obrigatoriamente um registro em audit_logs no Control Plane.
+ */
+export async function revealAlertSecret(token, alertId) {
+  const id = encodeURIComponent(String(alertId || "").trim());
+  const response = await fetch(`/api/v1/alerts/${id}/reveal`, {
+    method: "POST",
+    headers: authHeaders(token),
+    cache: "no-store",
+  });
+
+  if (response.status === 401 || response.status === 403) {
+    const err = new Error(
+      await parseErrorMessage(response, "Sessão administrativa recusada pelo servidor.")
+    );
+    err.status = response.status;
+    throw err;
+  }
+
+  if (!response.ok) {
+    const err = new Error(
+      await parseErrorMessage(response, `Falha ao revelar credencial (HTTP ${response.status}).`)
+    );
+    err.status = response.status;
+    throw err;
+  }
+
+  return response.json();
+}
+
+/**
+ * Exporta alertas completos (incluindo raw_secret) via GET /api/v1/alerts/export,
+ * registrando o evento export_alerts em audit_logs no Control Plane.
+ */
+export async function exportAlerts(token, filters = {}, format = "json") {
+  const params = new URLSearchParams();
+  if (filters.limit !== undefined && filters.limit !== null && String(filters.limit).trim() !== "") {
+    params.set("limit", String(filters.limit).trim());
+  }
+  if (filters.hostname && filters.hostname.trim() !== "") {
+    params.set("hostname", filters.hostname.trim());
+  }
+  if (filters.username && filters.username.trim() !== "") {
+    params.set("username", filters.username.trim());
+  }
+  if (filters.action && filters.action.trim() !== "") {
+    params.set("action", filters.action.trim());
+  }
+  params.set("format", format === "csv" ? "csv" : "json");
+
+  const response = await fetch(`/api/v1/alerts/export?${params.toString()}`, {
+    method: "GET",
+    headers: authHeaders(token),
+    cache: "no-store",
+  });
+
+  if (response.status === 401 || response.status === 403) {
+    const err = new Error(
+      await parseErrorMessage(response, "Sessão administrativa recusada pelo servidor.")
+    );
+    err.status = response.status;
+    throw err;
+  }
+
+  if (!response.ok) {
+    const err = new Error(
+      await parseErrorMessage(response, `Falha ao exportar alertas (HTTP ${response.status}).`)
+    );
+    err.status = response.status;
+    throw err;
+  }
+
+  const items = await response.json();
+  return Array.isArray(items) ? items : [];
+}

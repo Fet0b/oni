@@ -268,9 +268,10 @@ func cloneRules(src []domain.RegexRule) []domain.RegexRule {
 	out := make([]domain.RegexRule, len(src))
 	for i, r := range src {
 		out[i] = domain.RegexRule{
-			ID:      r.ID,
-			Pattern: r.Pattern,
-			Action:  r.Action,
+			ID:          r.ID,
+			Pattern:     r.Pattern,
+			Action:      r.Action,
+			Replacement: r.Replacement,
 		}
 	}
 	return out

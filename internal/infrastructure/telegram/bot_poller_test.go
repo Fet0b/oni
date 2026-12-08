@@ -25,6 +25,10 @@ func (fakeAlertStore) Query(context.Context, domain.AlertFilter) ([]domain.Secur
 	return []domain.SecurityAlert{{ID: "evt-1"}}, nil
 }
 
+func (fakeAlertStore) GetByID(context.Context, string) (*domain.SecurityAlert, error) {
+	return nil, domain.ErrAlertNotFound
+}
+
 func TestTelegramAlertFormattingAndSend(t *testing.T) {
 	var mu sync.Mutex
 	var receivedTexts []string
@@ -151,5 +155,70 @@ func TestTelegramClientRedactsTokenInErrors(t *testing.T) {
 		t.Fatal("expected error from unreachable GetUpdates endpoint")
 	} else if strings.Contains(err.Error(), secretToken) {
 		t.Fatalf("GetUpdates leaked bot token in error: %v", err)
+	}
+}
+
+// TestTelegramNeverEmitsRawSecret garante que notificações ao Telegram permaneçam
+// estritamente mascaradas mesmo quando SecurityAlert carrega RawSecret (Constituição IV).
+func TestTelegramNeverEmitsRawSecret(t *testing.T) {
+	const rawSecret = "sk-projSuperSecretValue9876543210"
+	var mu sync.Mutex
+	var messages []string
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Text string `json:"text"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		mu.Lock()
+		messages = append(messages, body.Text)
+		mu.Unlock()
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	client := NewClient("bot-token", []int64{1001}, srv.URL)
+	actions := []domain.DecisionAction{
+		domain.DecisionBlock,
+		domain.DecisionReplace,
+		domain.DecisionAlertOnly,
+	}
+	for i, act := range actions {
+		alert := domain.SecurityAlert{
+			ID:            "evt-tg-" + string(act),
+			Timestamp:     time.Date(2026, 12, 8, 9, i, 0, 0, time.UTC),
+			Username:      `CORP\joao`,
+			Hostname:      "WKS-01",
+			URL:           "https://api.openai.com/v1/chat",
+			PolicyVersion: "v2",
+			RuleIDs:       []string{"OPENAI_KEY"},
+			Action:        act,
+			MaskedSnippet: "sk-p*****************************",
+			RawSecret:     rawSecret,
+		}
+		formatted := FormatAlert(alert)
+		if strings.Contains(formatted, rawSecret) {
+			t.Fatalf("FormatAlert(%s) leaked RawSecret: %q", act, formatted)
+		}
+		if !strings.Contains(formatted, alert.MaskedSnippet) {
+			t.Fatalf("FormatAlert(%s) missing MaskedSnippet: %q", act, formatted)
+		}
+		if err := client.Send(context.Background(), alert); err != nil {
+			t.Fatalf("Send(%s) error: %v", act, err)
+		}
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(messages) != len(actions) {
+		t.Fatalf("sent %d messages, want %d", len(messages), len(actions))
+	}
+	for _, msg := range messages {
+		if strings.Contains(msg, rawSecret) {
+			t.Fatalf("Telegram message leaked RawSecret: %q", msg)
+		}
 	}
 }

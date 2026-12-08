@@ -61,6 +61,16 @@ func (s *e2eAlertStore) Query(_ context.Context, filter domain.AlertFilter) ([]d
 	return out, nil
 }
 
+func (s *e2eAlertStore) GetByID(_ context.Context, id string) (*domain.SecurityAlert, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	a, ok := s.items[id]
+	if !ok {
+		return nil, domain.ErrAlertNotFound
+	}
+	return &a, nil
+}
+
 type e2eIdentity struct{}
 
 func (e2eIdentity) CurrentUser() string { return `CORP\e2e.user` }

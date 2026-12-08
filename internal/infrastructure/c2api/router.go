@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/Fet0b/oni/internal/application"
 	"github.com/Fet0b/oni/internal/domain"
@@ -21,8 +22,13 @@ type RouterConfig struct {
 	PolicyCache  *cache.CachedPolicyStore
 	ManagePolicy *application.ManagePolicyUseCase
 	IngestAlert  *application.IngestAlertUseCase
-	Logger       *slog.Logger
+	// Audit registra publish_policy; revelação/exportação usam o audit injetado em IngestAlert.
+	Audit  *application.AuditUseCase
+	Logger *slog.Logger
 }
+
+// adminActor identifica o ator nos Logs de Auditoria sem expor o token Bearer.
+const adminActor = "c2-admin"
 
 // NewRouter monta os endpoints HTTP REST v1 usando o roteador nativo do Go 1.22+.
 func NewRouter(cfg RouterConfig) http.Handler {
@@ -35,6 +41,7 @@ func NewRouter(cfg RouterConfig) http.Handler {
 		policyCache:  cfg.PolicyCache,
 		managePolicy: cfg.ManagePolicy,
 		ingestAlert:  cfg.IngestAlert,
+		audit:        cfg.Audit,
 		logger:       cfg.Logger,
 	}
 
@@ -43,6 +50,8 @@ func NewRouter(cfg RouterConfig) http.Handler {
 	mux.HandleFunc("PUT /api/v1/policy", cfg.Auth.RequireAdmin(h.handlePutPolicy))
 	mux.HandleFunc("POST /api/v1/alerts", cfg.Auth.RequireAgent(h.handlePostAlert))
 	mux.HandleFunc("GET /api/v1/alerts", cfg.Auth.RequireAdmin(h.handleGetAlerts))
+	mux.HandleFunc("GET /api/v1/alerts/export", cfg.Auth.RequireAdmin(h.handleExportAlerts))
+	mux.HandleFunc("POST /api/v1/alerts/{id}/reveal", cfg.Auth.RequireAdmin(h.handleRevealAlert))
 
 	return mux
 }
@@ -51,6 +60,7 @@ type handler struct {
 	policyCache  *cache.CachedPolicyStore
 	managePolicy *application.ManagePolicyUseCase
 	ingestAlert  *application.IngestAlertUseCase
+	audit        *application.AuditUseCase
 	logger       *slog.Logger
 }
 
@@ -116,6 +126,18 @@ func (h *handler) handlePutPolicy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Publicação de política é ação administrativa sensível: gera Log de Auditoria (FR-016).
+	// A política já está ativa; se a auditoria falhar apenas registramos o erro técnico.
+	if h.audit != nil {
+		if err := h.audit.Record(r.Context(), adminActor, domain.AuditPublishPolicy, domain.AuditTargetPolicy, updated.Version, map[string]any{
+			"mode":              string(updated.Mode),
+			"rules_count":       len(updated.RegexRules),
+			"monitored_domains": len(updated.MonitoredDomains),
+		}); err != nil {
+			h.logger.Error("failed recording publish_policy audit", "version", updated.Version, "err", err)
+		}
+	}
+
 	w.Header().Set("ETag", `"`+updated.Version+`"`)
 	writeJSON(w, http.StatusOK, updated)
 }
@@ -142,6 +164,95 @@ func (h *handler) handlePostAlert(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *handler) handleGetAlerts(w http.ResponseWriter, r *http.Request) {
+	filter, ok := parseAlertFilter(w, r)
+	if !ok {
+		return
+	}
+
+	alerts, err := h.ingestAlert.Query(r.Context(), filter)
+	if err != nil {
+		h.logger.Error("failed querying alerts", "err", err)
+		writeError(w, http.StatusInternalServerError, "failed querying alerts")
+		return
+	}
+
+	// Projeção segura: a listagem nunca expõe raw_secret, apenas has_raw_secret.
+	items := make([]alertListItem, 0, len(alerts))
+	for _, a := range alerts {
+		items = append(items, alertListItem{
+			ID:            a.ID,
+			Timestamp:     a.Timestamp,
+			Username:      a.Username,
+			Hostname:      a.Hostname,
+			URL:           a.URL,
+			PolicyVersion: a.PolicyVersion,
+			RuleIDs:       a.RuleIDs,
+			Action:        a.Action,
+			MaskedSnippet: a.MaskedSnippet,
+			HasRawSecret:  a.RawSecret != "",
+		})
+	}
+	writeJSON(w, http.StatusOK, items)
+}
+
+// alertListItem é o DTO da listagem: mesmos campos do alerta, sem raw_secret.
+type alertListItem struct {
+	ID            string                `json:"id"`
+	Timestamp     time.Time             `json:"timestamp"`
+	Username      string                `json:"username"`
+	Hostname      string                `json:"hostname"`
+	URL           string                `json:"url"`
+	PolicyVersion string                `json:"policy_version"`
+	RuleIDs       []string              `json:"rule_ids"`
+	Action        domain.DecisionAction `json:"action"`
+	MaskedSnippet string                `json:"masked_snippet"`
+	HasRawSecret  bool                  `json:"has_raw_secret"`
+}
+
+// handleRevealAlert devolve o segredo em texto claro somente após gravar auditoria (fail-closed).
+func (h *handler) handleRevealAlert(w http.ResponseWriter, r *http.Request) {
+	alert, err := h.ingestAlert.RevealAlert(r.Context(), adminActor, r.PathValue("id"))
+	if err != nil {
+		switch {
+		case errors.Is(err, domain.ErrAlertNotFound), errors.Is(err, application.ErrRawSecretUnavailable):
+			writeError(w, http.StatusNotFound, "alert not found or cleartext secret unavailable")
+		default:
+			h.logger.Error("failed revealing alert secret", "err", err)
+			writeError(w, http.StatusInternalServerError, "failed revealing alert secret")
+		}
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{
+		"alert_id":       alert.ID,
+		"masked_snippet": alert.MaskedSnippet,
+		"raw_secret":     alert.RawSecret,
+	})
+}
+
+// handleExportAlerts devolve os alertas com raw_secret após registrar `export_alerts` em audit_logs.
+func (h *handler) handleExportAlerts(w http.ResponseWriter, r *http.Request) {
+	filter, ok := parseAlertFilter(w, r)
+	if !ok {
+		return
+	}
+	alerts, err := h.ingestAlert.ExportAlerts(r.Context(), adminActor, filter, r.URL.Query().Get("format"))
+	if err != nil {
+		if errors.Is(err, application.ErrInvalidExportFormat) {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		h.logger.Error("failed exporting alerts", "err", err)
+		writeError(w, http.StatusInternalServerError, "failed exporting alerts")
+		return
+	}
+	if alerts == nil {
+		alerts = []domain.SecurityAlert{}
+	}
+	writeJSON(w, http.StatusOK, alerts)
+}
+
+// parseAlertFilter lê e valida hostname, username, limit e action; escreve 400 se inválido.
+func parseAlertFilter(w http.ResponseWriter, r *http.Request) (domain.AlertFilter, bool) {
 	q := r.URL.Query()
 	filter := domain.AlertFilter{
 		Hostname: strings.TrimSpace(q.Get("hostname")),
@@ -152,30 +263,20 @@ func (h *handler) handleGetAlerts(w http.ResponseWriter, r *http.Request) {
 		limit, err := strconv.Atoi(limitStr)
 		if err != nil || limit < 1 || limit > 500 {
 			writeError(w, http.StatusBadRequest, "limit must be between 1 and 500")
-			return
+			return filter, false
 		}
 		filter.Limit = limit
 	}
 
 	if actionStr := strings.TrimSpace(q.Get("action")); actionStr != "" {
 		action := domain.DecisionAction(actionStr)
-		if action != domain.DecisionBlock && action != domain.DecisionAlertOnly {
-			writeError(w, http.StatusBadRequest, "action must be block or alert_only")
-			return
+		if action != domain.DecisionBlock && action != domain.DecisionReplace && action != domain.DecisionAlertOnly {
+			writeError(w, http.StatusBadRequest, "action must be block, replace or alert_only")
+			return filter, false
 		}
 		filter.Action = action
 	}
-
-	alerts, err := h.ingestAlert.Query(r.Context(), filter)
-	if err != nil {
-		h.logger.Error("failed querying alerts", "err", err)
-		writeError(w, http.StatusInternalServerError, "failed querying alerts")
-		return
-	}
-	if alerts == nil {
-		alerts = []domain.SecurityAlert{}
-	}
-	writeJSON(w, http.StatusOK, alerts)
+	return filter, true
 }
 
 func matchesETag(headerVal, etag string) bool {
@@ -200,5 +301,6 @@ func isDomainPolicyError(err error) bool {
 		errors.Is(err, domain.ErrDuplicateRuleID) ||
 		errors.Is(err, domain.ErrEmptyRulePattern) ||
 		errors.Is(err, domain.ErrInvalidRuleRegex) ||
-		errors.Is(err, domain.ErrInvalidRuleAction)
+		errors.Is(err, domain.ErrInvalidRuleAction) ||
+		errors.Is(err, domain.ErrEmptyRuleReplacement)
 }

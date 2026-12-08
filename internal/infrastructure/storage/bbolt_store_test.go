@@ -145,3 +145,37 @@ func TestBBoltStoreConcurrencyRace(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+// TestBBoltStorePreservesRawSecretAndReplaceAction garante que o texto claro e a ação
+// `replace` sobrevivem à fila offline (store-and-forward) e a uma reabertura do banco.
+func TestBBoltStorePreservesRawSecretAndReplaceAction(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "agent-state.db")
+	store, err := OpenBBoltStore(dbPath, 10)
+	if err != nil {
+		t.Fatalf("OpenBBoltStore error: %v", err)
+	}
+
+	alert := makeTestAlert("evt-raw-1")
+	alert.Action = domain.DecisionReplace
+	alert.RawSecret = "sk-projAlpha1234567890abcd\nsk-projBeta1234567890abcde"
+	if err := store.Append(alert); err != nil {
+		t.Fatalf("Append error: %v", err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatalf("Close error: %v", err)
+	}
+
+	reopened, err := OpenBBoltStore(dbPath, 10)
+	if err != nil {
+		t.Fatalf("reopen error: %v", err)
+	}
+	defer reopened.Close()
+
+	items, err := reopened.PeekBatch(10)
+	if err != nil || len(items) != 1 {
+		t.Fatalf("PeekBatch = (%d items, %v), want 1", len(items), err)
+	}
+	if items[0].Alert.RawSecret != alert.RawSecret || items[0].Alert.Action != domain.DecisionReplace {
+		t.Fatalf("round trip lost data: %+v", items[0].Alert)
+	}
+}

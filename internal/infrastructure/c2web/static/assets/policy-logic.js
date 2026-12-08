@@ -154,6 +154,7 @@ export function simulatePolicy(policy, sampleDomain, sampleText) {
 
   const matchedRules = [];
   const text = String(sampleText || "");
+  const activeReplaceRules = [];
 
   for (const rule of (policy && policy.regex_rules) || []) {
     const caveats = detectRE2Caveats(rule.pattern);
@@ -166,14 +167,22 @@ export function simulatePolicy(policy, sampleDomain, sampleText) {
       const re = new RegExp(rule.pattern);
       const match = re.exec(text);
       if (match) {
-        const effectiveAction = policy.mode === "alert_only" ? "alert_only" : rule.action;
+        // Modo global alert_only suspende apenas block; replace continua ativa (FR-008).
+        let effectiveAction = rule.action;
+        if (policy.mode === "alert_only" && effectiveAction === "block") {
+          effectiveAction = "alert_only";
+        }
         matchedRules.push({
           id: rule.id,
           pattern: rule.pattern,
           ruleAction: rule.action,
           effectiveAction,
+          replacement: effectiveAction === "replace" ? String(rule.replacement || "") : "",
           matchPreview: maskPreview(match[0]),
         });
+        if (effectiveAction === "replace") {
+          activeReplaceRules.push(rule);
+        }
       }
     } catch (err) {
       warnings.push(`Regra ${rule.id}: padrão incompatível ou inválido no navegador (${err.message}).`);
@@ -181,8 +190,22 @@ export function simulatePolicy(policy, sampleDomain, sampleText) {
   }
 
   let finalAction = "allow";
+  let replacedText = null;
   if (domainOutcome.decision === "inspect" && matchedRules.length > 0) {
-    finalAction = matchedRules.some((r) => r.effectiveAction === "block") ? "block" : "alert_only";
+    if (matchedRules.some((r) => r.effectiveAction === "block")) {
+      finalAction = "block";
+    } else if (matchedRules.some((r) => r.effectiveAction === "replace")) {
+      finalAction = "replace";
+      let out = text;
+      for (const rule of activeReplaceRules) {
+        const globalRe = new RegExp(rule.pattern, "g");
+        const repl = String(rule.replacement || "");
+        out = out.replace(globalRe, () => repl);
+      }
+      replacedText = out;
+    } else {
+      finalAction = "alert_only";
+    }
   }
 
   return {
@@ -191,6 +214,7 @@ export function simulatePolicy(policy, sampleDomain, sampleText) {
     matchedDomainPattern: domainOutcome.matchedPattern,
     matchedRules,
     finalAction,
+    replacedText,
     warnings,
   };
 }
@@ -242,7 +266,12 @@ export function diffPolicies(active, draft) {
   const rulesModified = [];
   for (const r of d.regex_rules) {
     const prev = mapA.get(r.id);
-    if (prev && (prev.pattern !== r.pattern || prev.action !== r.action)) {
+    if (
+      prev &&
+      (prev.pattern !== r.pattern ||
+        prev.action !== r.action ||
+        String(prev.replacement || "") !== String(r.replacement || ""))
+    ) {
       rulesModified.push({ before: prev, after: r });
     }
   }
@@ -300,11 +329,23 @@ export function normalizePolicyShape(raw) {
       ? raw.bypass_tls_domains.map(normalizeDomainPattern).filter(Boolean)
       : [],
     regex_rules: Array.isArray(raw.regex_rules)
-      ? raw.regex_rules.map((r) => ({
-          id: String((r && r.id) || "").trim(),
-          pattern: String((r && r.pattern) || ""),
-          action: r && r.action === "alert_only" ? "alert_only" : "block",
-        }))
+      ? raw.regex_rules.map((r) => {
+          let action = "block";
+          if (r && r.action === "alert_only") {
+            action = "alert_only";
+          } else if (r && r.action === "replace") {
+            action = "replace";
+          }
+          const out = {
+            id: String((r && r.id) || "").trim(),
+            pattern: String((r && r.pattern) || ""),
+            action,
+          };
+          if (action === "replace") {
+            out.replacement = String((r && r.replacement) || "");
+          }
+          return out;
+        })
       : [],
   };
 }
@@ -347,8 +388,17 @@ export function validatePolicyStructure(obj) {
     if (typeof r.pattern !== "string" || r.pattern === "") {
       return { ok: false, error: `Regra '${id}' está com 'pattern' vazio.` };
     }
-    if (r.action !== "block" && r.action !== "alert_only") {
-      return { ok: false, error: `Regra '${id}' possui 'action' inválida (use 'block' ou 'alert_only').` };
+    if (r.action !== "block" && r.action !== "replace" && r.action !== "alert_only") {
+      return {
+        ok: false,
+        error: `Regra '${id}' possui 'action' inválida (use 'block', 'replace' ou 'alert_only').`,
+      };
+    }
+    if (r.action === "replace" && (typeof r.replacement !== "string" || r.replacement.trim() === "")) {
+      return {
+        ok: false,
+        error: `Regra '${id}' com ação 'replace' exige o campo 'replacement' não vazio.`,
+      };
     }
   }
 
