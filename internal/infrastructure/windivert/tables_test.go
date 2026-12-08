@@ -91,6 +91,11 @@ func TestNATTableLookupAndConcurrency(t *testing.T) {
 		t.Fatalf("expected fallback 104.16.132.229:443, got ok=%v addr=%q", ok, gotFallback)
 	}
 
+	// Host externo não-loopback com mesma porta efêmera NÃO pode usar o fallback NAT.
+	if gotForeign, ok := nt.LookupOriginalDst("192.168.10.99:54321"); ok || gotForeign != "" {
+		t.Fatalf("expected non-loopback host to be rejected, got ok=%v addr=%q", ok, gotForeign)
+	}
+
 	var wg sync.WaitGroup
 	for g := 0; g < 8; g++ {
 		wg.Add(1)

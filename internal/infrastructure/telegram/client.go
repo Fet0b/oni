@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -113,13 +114,13 @@ func (c *Client) SendText(ctx context.Context, chatID int64, text string) error 
 	endpoint := fmt.Sprintf("%s/bot%s/sendMessage", c.baseURL, c.token)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
 	if err != nil {
-		return err
+		return c.sanitizeError(err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return err
+		return c.sanitizeError(err)
 	}
 	defer resp.Body.Close()
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
@@ -135,12 +136,12 @@ func (c *Client) GetUpdates(ctx context.Context, offset int64, timeoutSeconds in
 	endpoint := fmt.Sprintf("%s/bot%s/getUpdates?offset=%d&timeout=%d", c.baseURL, c.token, offset, timeoutSeconds)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
-		return nil, err
+		return nil, c.sanitizeError(err)
 	}
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, c.sanitizeError(err)
 	}
 	defer resp.Body.Close()
 
@@ -156,4 +157,32 @@ func (c *Client) GetUpdates(ctx context.Context, offset int64, timeoutSeconds in
 		return nil, fmt.Errorf("decode telegram updates: %w", err)
 	}
 	return envelope.Result, nil
+}
+
+// sanitizeError remove a URL completa de *url.Error (retornada por net/http em
+// timeouts ou falhas de conexão) e mascara ocorrências residuais do token do bot,
+// impedindo vazamento da credencial em logs de aplicação (slog).
+func (c *Client) sanitizeError(err error) error {
+	if err == nil {
+		return nil
+	}
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		cause := ""
+		if ue.Err != nil {
+			cause = redactToken(ue.Err.Error(), c.token)
+		}
+		if cause == "" {
+			cause = "request failed"
+		}
+		return fmt.Errorf("telegram %s failed: %s", ue.Op, cause)
+	}
+	return errors.New(redactToken(err.Error(), c.token))
+}
+
+func redactToken(msg, token string) string {
+	if token == "" || msg == "" {
+		return msg
+	}
+	return strings.ReplaceAll(msg, token, "[REDACTED]")
 }

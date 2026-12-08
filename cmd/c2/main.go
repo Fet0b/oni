@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"crypto/subtle"
 	"errors"
 	"flag"
 	"fmt"
@@ -68,8 +69,8 @@ func main() {
 		logger.Error("database-url (or DATABASE_URL) is required")
 		os.Exit(1)
 	}
-	if strings.TrimSpace(*agentToken) == "" || strings.TrimSpace(*adminToken) == "" {
-		logger.Error("both agent-token and admin-token (or C2_AGENT_TOKEN / C2_ADMIN_TOKEN) are required")
+	if err := validateAuthTokens(*agentToken, *adminToken); err != nil {
+		logger.Error("invalid authentication token configuration", "err", err)
 		os.Exit(1)
 	}
 
@@ -185,6 +186,9 @@ func main() {
 		Addr:              *listenAddr,
 		Handler:           mainHandler,
 		ReadHeaderTimeout: 15 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       120 * time.Second,
 	}
 
 	var webSrv *http.Server
@@ -193,6 +197,9 @@ func main() {
 			Addr:              strings.TrimSpace(*webListenAddr),
 			Handler:           dedicatedHandler,
 			ReadHeaderTimeout: 15 * time.Second,
+			ReadTimeout:       30 * time.Second,
+			WriteTimeout:      30 * time.Second,
+			IdleTimeout:       120 * time.Second,
 		}
 	}
 
@@ -251,6 +258,20 @@ func parseChatIDs(raw string) ([]int64, error) {
 		ids = append(ids, id)
 	}
 	return ids, nil
+}
+
+// validateAuthTokens exige tokens preenchidos e distintos entre agente e administrador
+// usando comparação em tempo constante para preservar segregação de privilégio.
+func validateAuthTokens(agentToken, adminToken string) error {
+	agent := strings.TrimSpace(agentToken)
+	admin := strings.TrimSpace(adminToken)
+	if agent == "" || admin == "" {
+		return errors.New("both agent-token and admin-token (or C2_AGENT_TOKEN / C2_ADMIN_TOKEN) are required")
+	}
+	if subtle.ConstantTimeCompare([]byte(agent), []byte(admin)) == 1 {
+		return errors.New("C2_AGENT_TOKEN and C2_ADMIN_TOKEN must be distinct")
+	}
+	return nil
 }
 
 // envOrDefault lê a variável de ambiente removendo espaços e retorna fallback quando vazia.
