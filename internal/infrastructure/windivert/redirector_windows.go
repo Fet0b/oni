@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/netip"
 	"os"
+	"path/filepath"
 	"sync"
 	"time"
 	"unsafe"
@@ -126,9 +127,24 @@ func NewRedirector(cfg Config) (*Redirector, error) {
 		logger = slog.Default()
 	}
 
-	dll := windows.NewLazyDLL("WinDivert.dll")
+	// Carrega WinDivert.dll apenas por caminho absoluto no diretório do executável para
+	// mitigar DLL Search Order Hijacking (CWE-427) quando executado como Administrador/SYSTEM.
+	exePath, err := os.Executable()
+	if err != nil {
+		return nil, fmt.Errorf("resolve agent executable path: %w", err)
+	}
+	dllPath := filepath.Join(filepath.Dir(exePath), "WinDivert.dll")
+	info, statErr := os.Stat(dllPath)
+	if statErr != nil {
+		return nil, fmt.Errorf("WinDivert.dll not found next to executable (%s): %w", dllPath, statErr)
+	}
+	if info.IsDir() {
+		return nil, fmt.Errorf("expected file at %s, found directory", dllPath)
+	}
+
+	dll := windows.NewLazyDLL(dllPath)
 	if err := dll.Load(); err != nil {
-		return nil, fmt.Errorf("failed loading WinDivert.dll (ensure WinDivert.dll and WinDivert64.sys are next to oni-agent.exe): %w", err)
+		return nil, fmt.Errorf("failed loading %s (ensure WinDivert.dll and WinDivert64.sys are next to oni-agent.exe): %w", dllPath, err)
 	}
 
 	return &Redirector{

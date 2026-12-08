@@ -1,7 +1,7 @@
 // Busca textual local e exportação segura (CSV anti-formula-injection e JSON)
 // sobre os alertas carregados da API do C2.
 
-const FORMULA_LEADING_CHARS = new Set(["=", "+", "-", "@", "\t", "\r"]);
+const FORMULA_LEADING_CHARS = new Set(["=", "+", "-", "@", "\t", "\r", "\n"]);
 
 /**
  * Filtra localmente os alertas já retornados pelo servidor sem perder
@@ -36,7 +36,11 @@ export function filterAlertsLocally(alerts, rawQuery) {
  */
 export function sanitizeCSVCell(value) {
   let str = String(value === undefined || value === null ? "" : value);
-  if (str.length > 0 && FORMULA_LEADING_CHARS.has(str[0])) {
+  const trimmed = str.trimStart();
+  if (
+    (str.length > 0 && FORMULA_LEADING_CHARS.has(str[0])) ||
+    (trimmed.length > 0 && FORMULA_LEADING_CHARS.has(trimmed[0]))
+  ) {
     str = `'${str}`;
   }
   const escaped = str.replace(/"/g, '""');

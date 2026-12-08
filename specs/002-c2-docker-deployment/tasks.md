@@ -15,7 +15,7 @@ description: "Lista de tarefas ordenada por dependências para empacotamento Doc
 
 - **[P]**: Pode ser executada em paralelo (arquivos distintos, sem dependência de tarefa incompleta).
 - **[Story]**: User Story correspondente (`[US1]`, `[US2]`, `[US3]`).
-- Todos os caminhos de arquivo são relativos à raiz do repositório (`/home/fet0b/projetos/anjo`).
+- Todos os caminhos de arquivo são relativos à raiz do repositório.
 
 ---
 

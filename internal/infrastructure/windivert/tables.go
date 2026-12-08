@@ -169,8 +169,12 @@ func (n *NATTable) LookupOriginalDst(clientAddr string) (string, bool) {
 	if entry, ok := n.Get(NATKey{ClientAddr: addr, ClientPort: ap.Port()}); ok {
 		return netip.AddrPortFrom(entry.OrigDstAddr, entry.OrigDstPort).String(), true
 	}
-	if entry, ok := n.GetByClientPort(ap.Port()); ok {
-		return netip.AddrPortFrom(entry.OrigDstAddr, entry.OrigDstPort).String(), true
+	// Restringe o fallback por porta apenas à interface loopback local para impedir que
+	// outro host da LAN sequestre entradas NAT colidindo em ClientPort.
+	if addr.IsLoopback() {
+		if entry, ok := n.GetByClientPort(ap.Port()); ok {
+			return netip.AddrPortFrom(entry.OrigDstAddr, entry.OrigDstPort).String(), true
+		}
 	}
 	return "", false
 }
