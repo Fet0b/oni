@@ -13,9 +13,12 @@ import (
 const DefaultServiceName = "OniDLPAgent"
 
 // RunFunc representa a função principal de execução do agente controlada por context.Context.
-// Quando ctx for cancelado (SIGINT/SIGTERM ou Stop/Shutdown do SCM), ela deve acionar
-// o Fail-Open e encerrar graciosamente.
-type RunFunc func(ctx context.Context) error
+// O callback ready deve ser chamado assim que armazenamento, Root CA e listeners locais
+// estiverem vinculados e prontos para atender (no modo Windows Service, isso sinaliza
+// svc.Running ao SCM; pode ser chamado múltiplas vezes com segurança). Quando ctx for
+// cancelado (SIGINT/SIGTERM ou Stop/Shutdown do SCM), RunFunc deve acionar o Fail-Open e
+// encerrar graciosamente.
+type RunFunc func(ctx context.Context, ready func()) error
 
 // IsWindowsService informa se o processo atual está rodando sob o Service Control Manager (SCM).
 func IsWindowsService() (bool, error) {

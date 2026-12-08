@@ -157,15 +157,15 @@ func main() {
 
 	logger := slog.New(slog.NewTextHandler(logWriter, &slog.HandlerOptions{Level: slog.LevelInfo}))
 
-	if err := winsvc.Run(cfg.serviceName, logger, func(ctx context.Context) error {
-		return runAgent(ctx, cfg, logger)
+	if err := winsvc.Run(cfg.serviceName, logger, func(ctx context.Context, ready func()) error {
+		return runAgent(ctx, cfg, logger, ready)
 	}); err != nil {
 		logger.Error("oni-agent terminated with error", "err", err)
 		os.Exit(1)
 	}
 }
 
-func runAgent(ctx context.Context, cfg agentConfig, logger *slog.Logger) error {
+func runAgent(ctx context.Context, cfg agentConfig, logger *slog.Logger, ready func()) error {
 	c2Enabled := strings.TrimSpace(cfg.c2URL) != ""
 	resolvedStateDB := strings.TrimSpace(cfg.stateDBPath)
 	if c2Enabled && resolvedStateDB == "" {
@@ -324,8 +324,13 @@ func runAgent(ctx context.Context, cfg agentConfig, logger *slog.Logger) error {
 
 	if cfg.transparent {
 		var listenErr error
+		transparentHTTPLn, listenErr := net.Listen("tcp", cfg.transparentHTTPListen)
+		if listenErr != nil {
+			return fmt.Errorf("bind transparent HTTP listener %q: %w", cfg.transparentHTTPListen, listenErr)
+		}
 		transparentTLSListener, listenErr = net.Listen("tcp", cfg.transparentHTTPSListen)
 		if listenErr != nil {
+			_ = transparentHTTPLn.Close()
 			return fmt.Errorf("bind transparent HTTPS listener %q: %w", cfg.transparentHTTPSListen, listenErr)
 		}
 
@@ -336,7 +341,7 @@ func runAgent(ctx context.Context, cfg agentConfig, logger *slog.Logger) error {
 		}
 		go func() {
 			logger.Info("oni-agent transparent HTTP listener active", "addr", cfg.transparentHTTPListen)
-			if err := transparentHTTPSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			if err := transparentHTTPSrv.Serve(transparentHTTPLn); err != nil && !errors.Is(err, http.ErrServerClosed) {
 				logger.Error("transparent HTTP server stopped unexpectedly", "err", err)
 				recordFailure(fmt.Errorf("transparent HTTP server: %w", err))
 			}
@@ -362,6 +367,10 @@ func runAgent(ctx context.Context, cfg agentConfig, logger *slog.Logger) error {
 			}
 		}()
 	} else {
+		explicitLn, listenErr := net.Listen("tcp", cfg.listenAddr)
+		if listenErr != nil {
+			return fmt.Errorf("bind explicit proxy listener %q: %w", cfg.listenAddr, listenErr)
+		}
 		explicitSrv = &http.Server{
 			Addr:              cfg.listenAddr,
 			Handler:           proxyHandler,
@@ -369,11 +378,15 @@ func runAgent(ctx context.Context, cfg agentConfig, logger *slog.Logger) error {
 		}
 		go func() {
 			logger.Info("oni-agent listening (explicit MITM proxy)", "addr", cfg.listenAddr, "policy_version", initialPolicy.Version)
-			if err := explicitSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			if err := explicitSrv.Serve(explicitLn); err != nil && !errors.Is(err, http.ErrServerClosed) {
 				logger.Error("proxy server stopped unexpectedly", "err", err)
 				recordFailure(fmt.Errorf("explicit proxy server: %w", err))
 			}
 		}()
+	}
+
+	if ready != nil {
+		ready()
 	}
 
 	<-runCtx.Done()

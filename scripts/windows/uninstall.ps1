@@ -29,12 +29,20 @@ function Assert-Administrator {
 
 Assert-Administrator
 
+if ($ServiceName -notmatch '^[A-Za-z0-9._-]+$') {
+    throw "-ServiceName deve conter apenas letras, numeros, '.', '_' ou '-'."
+}
+
 $thumbprintToRemove = $CACertThumbprint.Trim().ToUpperInvariant()
 if ($RemoveRootCA -and [string]::IsNullOrWhiteSpace($thumbprintToRemove)) {
     $installedCertPath = Join-Path (Join-Path $DataDir "certs") "ca.crt"
     if (Test-Path -LiteralPath $installedCertPath) {
         $certObj = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2($installedCertPath)
-        $thumbprintToRemove = $certObj.Thumbprint.ToUpperInvariant()
+        try {
+            $thumbprintToRemove = $certObj.Thumbprint.ToUpperInvariant()
+        } finally {
+            $certObj.Dispose()
+        }
     }
 }
 

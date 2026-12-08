@@ -5,7 +5,6 @@ package identity
 import (
 	"os"
 	"os/user"
-	"sync"
 	"time"
 	"unsafe"
 
@@ -39,43 +38,22 @@ var (
 // (DOMÍNIO\usuário via wtsapi32.dll com fallback para SYSTEM) e o hostname da estação.
 // Mantém cache curto com sync.RWMutex para não impactar a latência do Data Plane.
 type SystemResolver struct {
-	mu         sync.RWMutex
-	cachedUser string
-	cachedAt   time.Time
-	ttl        time.Duration
+	cache *identityCache
 }
 
 // NewSystemResolver cria o resolvedor de identidade no Windows com cache curto de 5s.
 func NewSystemResolver() *SystemResolver {
 	return &SystemResolver{
-		ttl: defaultIdentityCacheTTL,
+		cache: newIdentityCache(defaultIdentityCacheTTL, time.Now, func() string {
+			return resolveWindowsUser(queryActiveConsoleSession, lookupCurrentProcessUser)
+		}),
 	}
 }
 
 // CurrentUser retorna o usuário ativo no formato DOMÍNIO\usuário (ou usuário local)
 // com fallback seguro para "SYSTEM" quando não houver sessão interativa ativa.
 func (r *SystemResolver) CurrentUser() string {
-	now := time.Now()
-	r.mu.RLock()
-	if r.cachedUser != "" && now.Sub(r.cachedAt) < r.ttl {
-		cached := r.cachedUser
-		r.mu.RUnlock()
-		return cached
-	}
-	r.mu.RUnlock()
-
-	r.mu.Lock()
-	defer r.mu.Unlock()
-
-	// Double-checked locking: outra goroutine pode ter renovado o cache durante a espera pelo Lock.
-	if r.cachedUser != "" && time.Since(r.cachedAt) < r.ttl {
-		return r.cachedUser
-	}
-
-	resolved := resolveWindowsUser(queryActiveConsoleSession, lookupCurrentProcessUser)
-	r.cachedUser = resolved
-	r.cachedAt = time.Now()
-	return resolved
+	return r.cache.Get()
 }
 
 // Hostname retorna o nome da estação Windows.

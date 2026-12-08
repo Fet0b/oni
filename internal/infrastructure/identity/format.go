@@ -2,7 +2,11 @@
 // satisfazendo a porta domain.IdentityResolver de forma multiplataforma.
 package identity
 
-import "strings"
+import (
+	"strings"
+	"sync"
+	"time"
+)
 
 // FallbackSystemUser é o identificador padrão quando não há sessão interativa
 // ativa nem usuário de processo não-privilegiado identificável.
@@ -71,4 +75,54 @@ func resolveWindowsUser(
 	}
 
 	return FallbackSystemUser
+}
+
+// identityCache implementa cache curto em RAM protegido por sync.RWMutex
+// com double-checked locking e relógio injetável para testes determinísticos.
+type identityCache struct {
+	mu       sync.RWMutex
+	ttl      time.Duration
+	now      func() time.Time
+	resolve  func() string
+	cached   string
+	cachedAt time.Time
+}
+
+func newIdentityCache(ttl time.Duration, now func() time.Time, resolve func() string) *identityCache {
+	if now == nil {
+		now = time.Now
+	}
+	return &identityCache{
+		ttl:     ttl,
+		now:     now,
+		resolve: resolve,
+	}
+}
+
+func (c *identityCache) Get() string {
+	now := c.now()
+	c.mu.RLock()
+	if c.cached != "" && now.Sub(c.cachedAt) < c.ttl {
+		cached := c.cached
+		c.mu.RUnlock()
+		return cached
+	}
+	c.mu.RUnlock()
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	// Double-checked locking: outra goroutine pode ter renovado o cache durante a espera pelo Lock.
+	now = c.now()
+	if c.cached != "" && now.Sub(c.cachedAt) < c.ttl {
+		return c.cached
+	}
+
+	resolved := FallbackSystemUser
+	if c.resolve != nil {
+		resolved = c.resolve()
+	}
+	c.cached = resolved
+	c.cachedAt = now
+	return resolved
 }

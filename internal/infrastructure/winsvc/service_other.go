@@ -17,5 +17,5 @@ func isWindowsServicePlatform() (bool, error) {
 func runPlatform(_ string, _ *slog.Logger, run RunFunc) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	return run(ctx)
+	return run(ctx, func() {})
 }

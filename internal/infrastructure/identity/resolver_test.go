@@ -3,7 +3,9 @@ package identity
 import (
 	"errors"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestFormatWindowsIdentity(t *testing.T) {
@@ -150,4 +152,69 @@ func TestSystemResolverConcurrentRace(t *testing.T) {
 		}()
 	}
 	wg.Wait()
+}
+
+func TestIdentityCacheTTLExpirationAndRace(t *testing.T) {
+	var nowMu sync.Mutex
+	now := time.Date(2026, 12, 8, 14, 0, 0, 0, time.UTC)
+	clock := func() time.Time {
+		nowMu.Lock()
+		defer nowMu.Unlock()
+		return now
+	}
+	advance := func(d time.Duration) {
+		nowMu.Lock()
+		now = now.Add(d)
+		nowMu.Unlock()
+	}
+
+	var calls atomic.Int32
+	users := []string{`CORP\alice`, `CORP\bob`}
+	cache := newIdentityCache(5*time.Second, clock, func() string {
+		n := int(calls.Add(1))
+		if n == 1 {
+			return users[0]
+		}
+		return users[1]
+	})
+
+	if got := cache.Get(); got != `CORP\alice` {
+		t.Fatalf("first Get() = %q, want %q", got, `CORP\alice`)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("calls after first Get() = %d, want 1", calls.Load())
+	}
+
+	// Dentro do TTL (4s < 5s), não deve chamar o resolvedor novamente.
+	advance(4 * time.Second)
+	var wg sync.WaitGroup
+	for i := 0; i < 16; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if got := cache.Get(); got != `CORP\alice` {
+				t.Errorf("cached Get() = %q, want %q", got, `CORP\alice`)
+			}
+		}()
+	}
+	wg.Wait()
+	if calls.Load() != 1 {
+		t.Fatalf("calls within TTL = %d, want 1", calls.Load())
+	}
+
+	// Após expirar o TTL (+2s = 6s), deve reconsultar e atualizar o usuário.
+	advance(2 * time.Second)
+	for i := 0; i < 16; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if got := cache.Get(); got != `CORP\bob` {
+				t.Errorf("refreshed Get() = %q, want %q", got, `CORP\bob`)
+			}
+		}()
+	}
+	wg.Wait()
+	if calls.Load() != 2 {
+		t.Fatalf("calls after TTL expiration = %d, want 2", calls.Load())
+	}
 }

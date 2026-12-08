@@ -21,10 +21,14 @@ func TestRunExecutesAndPropagatesResult(t *testing.T) {
 
 	t.Run("nil return", func(t *testing.T) {
 		called := false
-		err := Run("", discardLogger, func(ctx context.Context) error {
+		err := Run("", discardLogger, func(ctx context.Context, ready func()) error {
 			if ctx == nil {
 				t.Fatal("expected non-nil context")
 			}
+			if ready == nil {
+				t.Fatal("expected non-nil ready callback")
+			}
+			ready()
 			called = true
 			return nil
 		})
@@ -38,7 +42,10 @@ func TestRunExecutesAndPropagatesResult(t *testing.T) {
 
 	t.Run("error return", func(t *testing.T) {
 		wantErr := errors.New("boom")
-		err := Run(DefaultServiceName, nil, func(context.Context) error {
+		err := Run(DefaultServiceName, nil, func(_ context.Context, ready func()) error {
+			if ready == nil {
+				t.Fatal("expected non-nil ready callback")
+			}
 			return wantErr
 		})
 		if !errors.Is(err, wantErr) {

@@ -151,12 +151,12 @@ description: "Lista de tarefas ordenada por dependências para o Agente Endpoint
 
 ### Implementation for User Story 4
 
-- [X] T056 [P] [US4] Implementar resolvedor de identidade Windows (`//go:build windows`) via `NewLazyDLL("wtsapi32.dll")` (`WTSGetActiveConsoleSessionId` + `WTSQuerySessionInformationW` para `WTSDomainName`/`WTSUserName` com fallback `SYSTEM`) satisfazendo `domain.IdentityResolver` em `internal/infrastructure/identity/resolver_windows.go`
+- [X] T056 [P] [US4] Implementar resolvedor de identidade Windows (`//go:build windows`) via `NewLazySystemDLL` (`kernel32.dll` `WTSGetActiveConsoleSessionId` + `wtsapi32.dll` `WTSQuerySessionInformationW`/`WTSFreeMemory` para `WTSDomainName`/`WTSUserName` com fallback `SYSTEM`) satisfazendo `domain.IdentityResolver` em `internal/infrastructure/identity/resolver_windows.go`
 - [X] T057 [P] [US4] Implementar runner de serviço Windows (`//go:build windows`) usando `golang.org/x/sys/windows/svc` (`svc.IsWindowsService()`, handlers `Start`/`Stop`/`Shutdown` integrados ao `context.Context` e Fail-Open) em `internal/infrastructure/winsvc/service_windows.go`
 - [X] T058 [P] [US4] Implementar runner interativo não-Windows (`//go:build !windows`) com captura de `SIGINT`/`SIGTERM` em `internal/infrastructure/winsvc/service_other.go`
 - [X] T059 [US4] Integrar `winsvc.Run` no bootstrap do agente para alternar automaticamente entre execução interativa e Windows Service (`SYSTEM`) em `cmd/agent/main.go` (depende de T056, T057, T058)
-- [X] T060 [P] [US4] Criar script PowerShell automatizado de provisionamento (instala `ca.crt` em `Cert:\LocalMachine\Root`, copia binário/DLLs, registra e inicia serviço `AnjoDLPAgent` como `LocalSystem` com inicialização automática e ACLs protegidas) em `scripts/windows/install.ps1`
-- [X] T061 [P] [US4] Criar script PowerShell automatizado de desinstalação limpa (para e remove serviço `AnjoDLPAgent`, remove opcionalmente a Root CA e limpa artefatos) em `scripts/windows/uninstall.ps1`
+- [X] T060 [P] [US4] Criar script PowerShell automatizado de provisionamento (instala `ca.crt` em `Cert:\LocalMachine\Root`, copia binário/DLLs, registra e inicia serviço `OniDLPAgent` como `LocalSystem` com inicialização automática e ACLs protegidas) em `scripts/windows/install.ps1`
+- [X] T061 [P] [US4] Criar script PowerShell automatizado de desinstalação limpa (para e remove serviço `OniDLPAgent`, remove opcionalmente a Root CA e limpa artefatos) em `scripts/windows/uninstall.ps1`
 - [X] T062 [US4] Atualizar `README.md` (padrão TruffleHog) com guia completo de implantação como Windows Service, provisionamento da Root CA e resolução de identidade AD em `README.md`
 
 **Checkpoint (Fase 4)**: Serviço Windows validado após reboot, atribuição `DOMÍNIO\usuário` confirmada nos alertas, recusa de parada por usuário padrão validada e `README.md` completo.

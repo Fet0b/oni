@@ -122,9 +122,9 @@ CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -o bin/anjo-agent.exe ./cmd/age
 
 ### 1. Instalar Root CA e Serviço Windows (`SYSTEM`) como Administrador
 ```powershell
-.\scripts\windows\install.ps1 -BinaryPath ".\bin\anjo-agent.exe" -CACertPath ".\certs\ca.crt"
+.\scripts\windows\install.ps1 -BinaryPath ".\bin\oni-agent.exe" -CACertPath ".\certs\ca.crt"
 ```
-- Verificar serviço ativo: `Get-Service AnjoDLPAgent` → `Running`.
+- Verificar serviço ativo: `Get-Service OniDLPAgent` → `Running`.
 - Reiniciar o Windows e validar que o serviço sobe automaticamente (< 30s) e que o campo `username` nos alertas reporta o usuário logado (`DOMÍNIO\usuário`).
 - Tentar parar o serviço com conta de usuário padrão (sem elevação) → esperado `Access is denied`.
 - Validar remoção limpa como Administrador:

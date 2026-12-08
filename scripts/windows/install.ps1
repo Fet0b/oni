@@ -51,18 +51,38 @@ function Invoke-Sc {
 function Set-HardenedAcl {
     param(
         [Parameter(Mandatory = $true)]
-        [string]$Path
+        [string]$Path,
+        [switch]$Recurse
     )
     if (-not (Test-Path -LiteralPath $Path)) {
         New-Item -ItemType Directory -Path $Path -Force | Out-Null
     }
-    & icacls.exe $Path /inheritance:r /grant:r "SYSTEM:(OI)(CI)F" "BUILTIN\Administrators:(OI)(CI)F" | Out-Null
+    # Usa SIDs universais independentes de idioma do Windows:
+    # *S-1-5-18 = NT AUTHORITY\SYSTEM | *S-1-5-32-544 = BUILTIN\Administrators (Administradores).
+    $icaclsArgs = @($Path, "/inheritance:r", "/grant:r", "*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F")
+    if ($Recurse) {
+        $icaclsArgs += "/T"
+    }
+    & icacls.exe @icaclsArgs | Out-Null
     if ($LASTEXITCODE -ne 0) {
         throw "Falha ao aplicar ACL restrita em '$Path' via icacls.exe."
     }
 }
 
 Assert-Administrator
+
+if ($ServiceName -notmatch '^[A-Za-z0-9._-]+$') {
+    throw "-ServiceName deve conter apenas letras, numeros, '.', '_' ou '-'."
+}
+foreach ($pair in @(
+    @{ Name = "-DisplayName"; Value = $DisplayName },
+    @{ Name = "-C2Url"; Value = $C2Url },
+    @{ Name = "-ListenAddr"; Value = $ListenAddr }
+)) {
+    if ($pair.Value -match '"') {
+        throw "$($pair.Name) nao pode conter aspas duplas."
+    }
+}
 
 if ($SyncIntervalSeconds -lt 1) {
     throw "-SyncIntervalSeconds deve ser >= 1."
@@ -127,18 +147,24 @@ Copy-Item -LiteralPath $resolvedCACert -Destination $targetCACert -Force
 Copy-Item -LiteralPath $resolvedCAKey  -Destination $targetCAKey -Force
 Copy-Item -LiteralPath $resolvedPolicy -Destination $targetPolicy -Force
 
-# Reaplica ACLs nos arquivos copiados para garantir heranca limpa.
-Set-HardenedAcl -Path $InstallDir
-Set-HardenedAcl -Path $DataDir
+# Reaplica ACLs recursivamente nos arquivos copiados para garantir heranca limpa.
+Set-HardenedAcl -Path $InstallDir -Recurse
+Set-HardenedAcl -Path $DataDir -Recurse
 
 Write-Host "[4/6] Importando Root CA corporativa em Cert:\LocalMachine\Root..."
+$caThumbprint = ""
 $caCertObj = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2($targetCACert)
-$existingRootCert = Get-ChildItem -Path "Cert:\LocalMachine\Root" | Where-Object { $_.Thumbprint -eq $caCertObj.Thumbprint } | Select-Object -First 1
+try {
+    $caThumbprint = $caCertObj.Thumbprint
+} finally {
+    $caCertObj.Dispose()
+}
+$existingRootCert = Get-ChildItem -Path "Cert:\LocalMachine\Root" | Where-Object { $_.Thumbprint -eq $caThumbprint } | Select-Object -First 1
 if ($null -eq $existingRootCert) {
     Import-Certificate -FilePath $targetCACert -CertStoreLocation "Cert:\LocalMachine\Root" | Out-Null
-    Write-Host "      Root CA instalada (Thumbprint: $($caCertObj.Thumbprint))."
+    Write-Host "      Root CA instalada (Thumbprint: $caThumbprint)."
 } else {
-    Write-Host "      Root CA ja presente em LocalMachine\Root (Thumbprint: $($caCertObj.Thumbprint))."
+    Write-Host "      Root CA ja presente em LocalMachine\Root (Thumbprint: $caThumbprint)."
 }
 
 Write-Host "[5/6] Registrando servico '$ServiceName' como LocalSystem..."
@@ -172,6 +198,7 @@ if ($null -eq $existingSvc) {
 
 Invoke-Sc -Arguments "description `"$ServiceName`" `"Agente corporativo Oni Endpoint DLP e Local Secure Web Gateway (inspecao local 100% em RAM).`""
 Invoke-Sc -Arguments "failure `"$ServiceName`" reset= 86400 actions= restart/5000/restart/10000/restart/30000"
+Invoke-Sc -Arguments "failureflag `"$ServiceName`" 1"
 
 # Nunca passa C2_AGENT_TOKEN na linha de comando (binPath); armazena no Registro protegido do servico.
 $regPath = "HKLM:\SYSTEM\CurrentControlSet\Services\$ServiceName"

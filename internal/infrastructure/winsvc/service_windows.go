@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
@@ -28,7 +29,7 @@ func runPlatform(serviceName string, logger *slog.Logger, run RunFunc) error {
 	if !isSvc {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
-		return run(ctx)
+		return run(ctx, func() {})
 	}
 
 	logger.Info("starting Windows service lifecycle", "service", serviceName)
@@ -54,11 +55,55 @@ func (h *agentService) Execute(_ []string, r <-chan svc.ChangeRequest, changes c
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
+	readyCh := make(chan struct{})
+	var readyOnce sync.Once
+	markReady := func() {
+		readyOnce.Do(func() { close(readyCh) })
+	}
+
 	// Buffer 1 impede bloqueio da goroutine caso o SCM saia antes do retorno por timeout.
 	errCh := make(chan error, 1)
 	go func() {
-		errCh <- h.run(ctx)
+		errCh <- h.run(ctx, markReady)
 	}()
+
+	// Aguarda sinal explícito de prontidão (listeners vinculados e WinDivert preparado)
+	// antes de reportar svc.Running ao SCM, evitando falso positivo de Start-Service.
+waitReady:
+	for {
+		select {
+		case <-readyCh:
+			break waitReady
+
+		case err := <-errCh:
+			changes <- svc.Status{State: svc.StopPending}
+			if err != nil {
+				h.logger.Error("windows service failed during startup", "service", h.name, "err", err)
+				return false, 1
+			}
+			return false, 0
+
+		case c, ok := <-r:
+			if !ok {
+				changes <- svc.Status{State: svc.StopPending}
+				cancel()
+				h.waitShutdown(errCh)
+				return false, 0
+			}
+			switch c.Cmd {
+			case svc.Interrogate:
+				changes <- svc.Status{State: svc.StartPending}
+			case svc.Stop, svc.Shutdown:
+				h.logger.Info("received Windows SCM stop/shutdown during startup; aborting cleanly", "service", h.name, "cmd", c.Cmd)
+				changes <- svc.Status{State: svc.StopPending}
+				cancel()
+				h.waitShutdown(errCh)
+				return false, 0
+			default:
+				h.logger.Warn("ignoring unsupported SCM control request during startup", "service", h.name, "cmd", c.Cmd)
+			}
+		}
+	}
 
 	changes <- svc.Status{State: svc.Running, Accepts: acceptedCmds}
 
