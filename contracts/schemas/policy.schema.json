@@ -43,6 +43,18 @@
       },
       "description": "Domínios tunelados sem decriptação TLS (precedência máxima sobre monitored_domains)."
     },
+    "capture_context": {
+      "type": "boolean",
+      "default": true,
+      "description": "Habilita captura de contexto textual sanitizado nos alertas (padrão true quando omitido)."
+    },
+    "max_context_bytes": {
+      "type": "integer",
+      "minimum": 256,
+      "maximum": 32768,
+      "default": 8192,
+      "description": "Tamanho máximo em bytes do contexto sanitizado capturado por alerta (padrão 8192; teto 32768)."
+    },
     "regex_rules": {
       "type": "array",
       "items": {

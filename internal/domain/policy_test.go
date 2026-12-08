@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 func TestReplaceRuleValidation(t *testing.T) {
@@ -308,6 +309,290 @@ func TestAuditEventAndFilterValidation(t *testing.T) {
 		}
 		if _, err := (AuditFilter{Action: AuditAction("bad")}).Normalize(); !errors.Is(err, ErrInvalidAuditAction) {
 			t.Fatalf("expected ErrInvalidAuditAction, got %v", err)
+		}
+	})
+}
+
+func TestEvaluateSanitizedContextUS1(t *testing.T) {
+	rules := []RegexRule{
+		{ID: "OPENAI_KEY", Pattern: `sk-[A-Za-z0-9]{12,}`, Action: RuleActionReplace, Replacement: "[CREDENCIAL_REMOVIDA]"},
+		{ID: "AWS_KEY", Pattern: `AKIA[0-9A-Z]{16}`, Action: RuleActionBlock},
+		{ID: "CORP_TAG", Pattern: `CORP-[0-9]{6}`, Action: RuleActionAlertOnly},
+	}
+	pol, err := NewPolicy("v1", PolicyModeBlock, []string{"api.openai.com"}, []string{"banco.com.br"}, rules)
+	if err != nil {
+		t.Fatalf("NewPolicy: %v", err)
+	}
+
+	tests := []struct {
+		name             string
+		req              InspectionRequest
+		wantAction       DecisionAction
+		wantHasContext   bool
+		wantContains     []string
+		wantNotContains  []string
+		wantContextTrunc bool
+	}{
+		{
+			name: "block rule captures sanitized context with 4-char prefix mask",
+			req: InspectionRequest{
+				Host:        "api.openai.com",
+				Method:      "POST",
+				URL:         "https://api.openai.com/v1/chat",
+				BodySample:  []byte(`{"prompt":"Deploy com AKIAIOSFODNN7EXAMPLE agora"}`),
+				BodyTextual: true,
+			},
+			wantAction:      DecisionBlock,
+			wantHasContext:  true,
+			wantContains:    []string{`"Deploy com AKIA**************** agora"`},
+			wantNotContains: []string{"AKIAIOSFODNN7EXAMPLE"},
+		},
+		{
+			name: "alert_only rule captures sanitized context with 4-char prefix mask",
+			req: InspectionRequest{
+				Host:        "api.openai.com",
+				Method:      "POST",
+				URL:         "https://api.openai.com/v1/chat",
+				BodySample:  []byte(`chamado CORP-123456 em anexo`),
+				BodyTextual: true,
+			},
+			wantAction:      DecisionAlertOnly,
+			wantHasContext:  true,
+			wantContains:    []string{"chamado CORP******* em anexo"},
+			wantNotContains: []string{"CORP-123456"},
+		},
+		{
+			name: "replace rule substitutes credential with rule Replacement",
+			req: InspectionRequest{
+				Host:        "api.openai.com",
+				Method:      "POST",
+				URL:         "https://api.openai.com/v1/chat",
+				BodySample:  []byte(`Refatore usando sk-projAlpha123456 em prod`),
+				BodyTextual: true,
+			},
+			wantAction:      DecisionReplace,
+			wantHasContext:  true,
+			wantContains:    []string{"Refatore usando [CREDENCIAL_REMOVIDA] em prod"},
+			wantNotContains: []string{"sk-projAlpha123456"},
+		},
+		{
+			name: "multiple rules in same prompt apply each rule sanitization",
+			req: InspectionRequest{
+				Host:        "api.openai.com",
+				Method:      "POST",
+				URL:         "https://api.openai.com/v1/chat",
+				BodySample:  []byte(`OpenAI=sk-projAlpha123456 AWS=AKIAIOSFODNN7EXAMPLE`),
+				BodyTextual: true,
+			},
+			wantAction:      DecisionBlock,
+			wantHasContext:  true,
+			wantContains:    []string{"OpenAI=[CREDENCIAL_REMOVIDA]", "AWS=AKIA****************"},
+			wantNotContains: []string{"sk-projAlpha123456", "AKIAIOSFODNN7EXAMPLE"},
+		},
+		{
+			name: "allowed textual request yields empty SanitizedContext",
+			req: InspectionRequest{
+				Host:        "api.openai.com",
+				Method:      "POST",
+				URL:         "https://api.openai.com/v1/chat",
+				BodySample:  []byte(`{"prompt":"Explique o padrão repository em Go"}`),
+				BodyTextual: true,
+			},
+			wantAction:     DecisionAllow,
+			wantHasContext: false,
+		},
+		{
+			name: "passthrough/bypass host yields empty SanitizedContext",
+			req: InspectionRequest{
+				Host:        "banco.com.br",
+				Method:      "POST",
+				URL:         "https://banco.com.br/login",
+				BodySample:  []byte(`AKIAIOSFODNN7EXAMPLE`),
+				BodyTextual: true,
+			},
+			wantAction:     DecisionAllow,
+			wantHasContext: false,
+		},
+		{
+			name: "non-textual body matching on URL skips body context capture",
+			req: InspectionRequest{
+				Host:        "api.openai.com",
+				Method:      "POST",
+				URL:         "https://api.openai.com/upload?k=AKIAIOSFODNN7EXAMPLE",
+				BodySample:  []byte{0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a, 0x00},
+				BodyTextual: false,
+			},
+			wantAction:     DecisionBlock,
+			wantHasContext: false,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			dec := pol.Evaluate(tc.req)
+			if dec.Action != tc.wantAction {
+				t.Fatalf("Action = %s, want %s", dec.Action, tc.wantAction)
+			}
+			if tc.wantHasContext && dec.SanitizedContext == "" {
+				t.Fatalf("expected non-empty SanitizedContext, got empty")
+			}
+			if !tc.wantHasContext && dec.SanitizedContext != "" {
+				t.Fatalf("expected empty SanitizedContext, got %q", dec.SanitizedContext)
+			}
+			if dec.ContextTruncated != tc.wantContextTrunc {
+				t.Fatalf("ContextTruncated = %v, want %v", dec.ContextTruncated, tc.wantContextTrunc)
+			}
+			for _, sub := range tc.wantContains {
+				if !strings.Contains(dec.SanitizedContext, sub) {
+					t.Fatalf("SanitizedContext %q missing %q", dec.SanitizedContext, sub)
+				}
+			}
+			for _, bad := range tc.wantNotContains {
+				if strings.Contains(dec.SanitizedContext, bad) {
+					t.Fatalf("SanitizedContext %q leaked secret %q", dec.SanitizedContext, bad)
+				}
+			}
+		})
+	}
+}
+
+func TestEvaluateCenteredWindowUTF8AndPolicyLimitsUS2(t *testing.T) {
+	rules := []RegexRule{
+		{ID: "AWS_KEY", Pattern: `AKIA[0-9A-Z]{16}`, Action: RuleActionBlock},
+		{ID: "LONG_REPL", Pattern: `TOK-[A-Z]{4}`, Action: RuleActionReplace, Replacement: strings.Repeat("[SUBSTITUTO_LONGO]", 20)},
+	}
+
+	t.Run("ConfigureContext validates bounds and deep-copies *bool", func(t *testing.T) {
+		p, err := NewPolicy("v1", PolicyModeBlock, nil, nil, rules)
+		if err != nil {
+			t.Fatalf("NewPolicy: %v", err)
+		}
+		if !p.ContextCaptureEnabled() || p.EffectiveMaxContextBytes() != DefaultMaxContextBytes {
+			t.Fatalf("unexpected defaults: enabled=%v max=%d", p.ContextCaptureEnabled(), p.EffectiveMaxContextBytes())
+		}
+
+		for _, invalid := range []int{-1, 1, 255, 32769, 65536} {
+			if err := p.ConfigureContext(nil, invalid); !errors.Is(err, ErrInvalidMaxContextBytes) {
+				t.Fatalf("ConfigureContext(%d) = %v, want ErrInvalidMaxContextBytes", invalid, err)
+			}
+		}
+
+		flag := false
+		if err := p.ConfigureContext(&flag, 4096); err != nil {
+			t.Fatalf("ConfigureContext valid: %v", err)
+		}
+		flag = true // mutação externa do ponteiro original não pode alterar a política
+		if p.ContextCaptureEnabled() {
+			t.Fatal("ConfigureContext shared caller pointer instead of defensive copy")
+		}
+		if p.EffectiveMaxContextBytes() != 4096 {
+			t.Fatalf("EffectiveMaxContextBytes = %d, want 4096", p.EffectiveMaxContextBytes())
+		}
+	})
+
+	t.Run("long prompt > 8 KB centers around late match within max bytes", func(t *testing.T) {
+		p, err := NewPolicy("v1", PolicyModeBlock, []string{"api.openai.com"}, nil, rules)
+		if err != nil {
+			t.Fatalf("NewPolicy: %v", err)
+		}
+		prefix := strings.Repeat("contexto inicial sem segredos ", 520) // ~15.6 KB
+		prompt := prefix + "INICIO_TRECHO AKIAIOSFODNN7EXAMPLE FIM_TRECHO " + strings.Repeat("fim ", 200)
+
+		dec := p.Evaluate(InspectionRequest{
+			Host:        "api.openai.com",
+			Method:      "POST",
+			URL:         "https://api.openai.com/v1/chat",
+			BodySample:  []byte(prompt),
+			BodyTextual: true,
+		})
+		if dec.Action != DecisionBlock || !dec.ContextTruncated {
+			t.Fatalf("expected truncated block decision, got action=%s truncated=%v", dec.Action, dec.ContextTruncated)
+		}
+		if len(dec.SanitizedContext) > DefaultMaxContextBytes {
+			t.Fatalf("len(SanitizedContext) = %d > %d", len(dec.SanitizedContext), DefaultMaxContextBytes)
+		}
+		if !strings.HasPrefix(dec.SanitizedContext, "... ") {
+			t.Fatalf("centered window should indicate left truncation: %q", dec.SanitizedContext[:20])
+		}
+		if !strings.Contains(dec.SanitizedContext, "INICIO_TRECHO AKIA**************** FIM_TRECHO") {
+			t.Fatalf("centered window missed match context")
+		}
+		if strings.Contains(dec.SanitizedContext, "AKIAIOSFODNN7EXAMPLE") {
+			t.Fatalf("SanitizedContext leaked raw secret")
+		}
+	})
+
+	t.Run("long prompt > 8 KB with early match slices prefix without left ellipsis", func(t *testing.T) {
+		p, err := NewPolicy("v1", PolicyModeBlock, []string{"api.openai.com"}, nil, rules)
+		if err != nil {
+			t.Fatalf("NewPolicy: %v", err)
+		}
+		prompt := "logo no inicio AKIAIOSFODNN7EXAMPLE " + strings.Repeat("preenchimento ", 800)
+
+		dec := p.Evaluate(InspectionRequest{
+			Host:        "api.openai.com",
+			Method:      "POST",
+			URL:         "https://api.openai.com/v1/chat",
+			BodySample:  []byte(prompt),
+			BodyTextual: true,
+		})
+		if !dec.ContextTruncated || len(dec.SanitizedContext) > DefaultMaxContextBytes {
+			t.Fatalf("unexpected truncation: truncated=%v len=%d", dec.ContextTruncated, len(dec.SanitizedContext))
+		}
+		if strings.HasPrefix(dec.SanitizedContext, "... ") || !strings.HasSuffix(dec.SanitizedContext, " ...") {
+			t.Fatalf("early match should truncate only suffix: start=%q end=%q", dec.SanitizedContext[:20], dec.SanitizedContext[len(dec.SanitizedContext)-10:])
+		}
+		if !strings.Contains(dec.SanitizedContext, "AKIA****************") {
+			t.Fatalf("prefix window missed masked secret")
+		}
+	})
+
+	t.Run("multibyte UTF-8 boundaries and post-replace expansion respect valid UTF-8 and max bytes", func(t *testing.T) {
+		p, err := NewPolicy("v1", PolicyModeBlock, []string{"api.openai.com"}, nil, rules)
+		if err != nil {
+			t.Fatalf("NewPolicy: %v", err)
+		}
+		if err := p.ConfigureContext(nil, 256); err != nil {
+			t.Fatalf("ConfigureContext: %v", err)
+		}
+		// Símbolos multibyte (4 bytes emoji + acentos) cruzando os limites de 256 bytes.
+		mbText := strings.Repeat("ação🔒é ", 30) + "TOK-ABCD " + strings.Repeat("fim🔒 ", 30)
+		dec := p.Evaluate(InspectionRequest{
+			Host:        "api.openai.com",
+			Method:      "POST",
+			URL:         "https://api.openai.com/v1/chat",
+			BodySample:  []byte(mbText),
+			BodyTextual: true,
+		})
+		if dec.Action != DecisionReplace || !dec.ContextTruncated {
+			t.Fatalf("expected truncated replace decision, got (%s, truncated=%v)", dec.Action, dec.ContextTruncated)
+		}
+		if len(dec.SanitizedContext) > 256 {
+			t.Fatalf("SanitizedContext exceeded 256 bytes: %d", len(dec.SanitizedContext))
+		}
+		if !utf8.ValidString(dec.SanitizedContext) {
+			t.Fatalf("SanitizedContext produced invalid UTF-8 string: %q", dec.SanitizedContext)
+		}
+	})
+
+	t.Run("CaptureContext false disables context extraction", func(t *testing.T) {
+		p, err := NewPolicy("v1", PolicyModeBlock, []string{"api.openai.com"}, nil, rules)
+		if err != nil {
+			t.Fatalf("NewPolicy: %v", err)
+		}
+		disabled := false
+		if err := p.ConfigureContext(&disabled, 8192); err != nil {
+			t.Fatalf("ConfigureContext: %v", err)
+		}
+		dec := p.Evaluate(InspectionRequest{
+			Host:        "api.openai.com",
+			Method:      "POST",
+			URL:         "https://api.openai.com/v1/chat",
+			BodySample:  []byte("segredo AKIAIOSFODNN7EXAMPLE"),
+			BodyTextual: true,
+		})
+		if dec.Action != DecisionBlock || dec.SanitizedContext != "" || dec.ContextTruncated {
+			t.Fatalf("CaptureContext=false produced context: (%q, trunc=%v)", dec.SanitizedContext, dec.ContextTruncated)
 		}
 	})
 }

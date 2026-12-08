@@ -40,6 +40,15 @@ type SecurityAlert struct {
 	// RawSecret: segredos únicos capturados, na ordem em que aparecem, separados por "\n".
 	// Vazio em eventos legados.
 	RawSecret string `json:"raw_secret,omitempty"`
+	// SanitizedContext: recorte textual sanitizado ao redor da ocorrência (credenciais mascaradas/substituídas).
+	SanitizedContext string `json:"sanitized_context,omitempty"`
+	// ContextTruncated indica se o corpo textual original excedeu o limite configurado na política.
+	ContextTruncated bool `json:"context_truncated,omitempty"`
+	// HasRawSecret e HasContext são preenchidos apenas nas projeções leves do PostgreSQL
+	// (AlertFilter.IncludeContext == false) para que a API liste indicadores booleanos
+	// sem trafegar colunas TEXT extensas nem segredos em texto claro pela rede.
+	HasRawSecret bool `json:"-"`
+	HasContext   bool `json:"-"`
 }
 
 // MaskSecret aplica o padrão corporativo de privacidade (FR-014):

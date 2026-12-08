@@ -208,6 +208,37 @@ export async function fetchAlerts(token, filters = {}) {
 }
 
 /**
+ * Carrega sob demanda os detalhes do alerta (incluindo sanitized_context) sem trafegar raw_secret
+ * (GET /api/v1/alerts/{id}).
+ */
+export async function getAlertDetail(token, alertId) {
+  const id = encodeURIComponent(String(alertId || "").trim());
+  const response = await fetch(`/api/v1/alerts/${id}`, {
+    method: "GET",
+    headers: authHeaders(token),
+    cache: "no-store",
+  });
+
+  if (response.status === 401 || response.status === 403) {
+    const err = new Error(
+      await parseErrorMessage(response, "Sessão administrativa recusada pelo servidor.")
+    );
+    err.status = response.status;
+    throw err;
+  }
+
+  if (!response.ok) {
+    const err = new Error(
+      await parseErrorMessage(response, `Falha ao carregar contexto do alerta (HTTP ${response.status}).`)
+    );
+    err.status = response.status;
+    throw err;
+  }
+
+  return response.json();
+}
+
+/**
  * Revela sob demanda o segredo em texto claro de um alerta (POST /api/v1/alerts/{id}/reveal),
  * gerando obrigatoriamente um registro em audit_logs no Control Plane.
  */

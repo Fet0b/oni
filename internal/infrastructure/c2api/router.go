@@ -51,6 +51,7 @@ func NewRouter(cfg RouterConfig) http.Handler {
 	mux.HandleFunc("POST /api/v1/alerts", cfg.Auth.RequireAgent(h.handlePostAlert))
 	mux.HandleFunc("GET /api/v1/alerts", cfg.Auth.RequireAdmin(h.handleGetAlerts))
 	mux.HandleFunc("GET /api/v1/alerts/export", cfg.Auth.RequireAdmin(h.handleExportAlerts))
+	mux.HandleFunc("GET /api/v1/alerts/{id}", cfg.Auth.RequireAdmin(h.handleGetAlertDetail))
 	mux.HandleFunc("POST /api/v1/alerts/{id}/reveal", cfg.Auth.RequireAdmin(h.handleRevealAlert))
 
 	return mux
@@ -176,37 +177,91 @@ func (h *handler) handleGetAlerts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Projeção segura: a listagem nunca expõe raw_secret, apenas has_raw_secret.
+	// Projeção segura: a listagem nunca expõe raw_secret nem sanitized_context,
+	// devolvendo apenas sinalizadores booleanos de disponibilidade (FR-006).
 	items := make([]alertListItem, 0, len(alerts))
 	for _, a := range alerts {
 		items = append(items, alertListItem{
-			ID:            a.ID,
-			Timestamp:     a.Timestamp,
-			Username:      a.Username,
-			Hostname:      a.Hostname,
-			URL:           a.URL,
-			PolicyVersion: a.PolicyVersion,
-			RuleIDs:       a.RuleIDs,
-			Action:        a.Action,
-			MaskedSnippet: a.MaskedSnippet,
-			HasRawSecret:  a.RawSecret != "",
+			ID:               a.ID,
+			Timestamp:        a.Timestamp,
+			Username:         a.Username,
+			Hostname:         a.Hostname,
+			URL:              a.URL,
+			PolicyVersion:    a.PolicyVersion,
+			RuleIDs:          a.RuleIDs,
+			Action:           a.Action,
+			MaskedSnippet:    a.MaskedSnippet,
+			HasRawSecret:     a.HasRawSecret || a.RawSecret != "",
+			HasContext:       a.HasContext || a.SanitizedContext != "",
+			ContextTruncated: a.ContextTruncated,
 		})
 	}
 	writeJSON(w, http.StatusOK, items)
 }
 
-// alertListItem é o DTO da listagem: mesmos campos do alerta, sem raw_secret.
+// alertListItem é o DTO da listagem: omite raw_secret e sanitized_context para manter leveza.
 type alertListItem struct {
-	ID            string                `json:"id"`
-	Timestamp     time.Time             `json:"timestamp"`
-	Username      string                `json:"username"`
-	Hostname      string                `json:"hostname"`
-	URL           string                `json:"url"`
-	PolicyVersion string                `json:"policy_version"`
-	RuleIDs       []string              `json:"rule_ids"`
-	Action        domain.DecisionAction `json:"action"`
-	MaskedSnippet string                `json:"masked_snippet"`
-	HasRawSecret  bool                  `json:"has_raw_secret"`
+	ID               string                `json:"id"`
+	Timestamp        time.Time             `json:"timestamp"`
+	Username         string                `json:"username"`
+	Hostname         string                `json:"hostname"`
+	URL              string                `json:"url"`
+	PolicyVersion    string                `json:"policy_version"`
+	RuleIDs          []string              `json:"rule_ids"`
+	Action           domain.DecisionAction `json:"action"`
+	MaskedSnippet    string                `json:"masked_snippet"`
+	HasRawSecret     bool                  `json:"has_raw_secret"`
+	HasContext       bool                  `json:"has_context"`
+	ContextTruncated bool                  `json:"context_truncated"`
+}
+
+// alertDetailResponse é o DTO carregado sob demanda ao abrir o modal de um alerta.
+// Mantém raw_secret estritamente omitido (exclusivo de POST /reveal).
+type alertDetailResponse struct {
+	ID               string                `json:"id"`
+	Timestamp        time.Time             `json:"timestamp"`
+	Username         string                `json:"username"`
+	Hostname         string                `json:"hostname"`
+	URL              string                `json:"url"`
+	PolicyVersion    string                `json:"policy_version"`
+	RuleIDs          []string              `json:"rule_ids"`
+	Action           domain.DecisionAction `json:"action"`
+	MaskedSnippet    string                `json:"masked_snippet"`
+	HasRawSecret     bool                  `json:"has_raw_secret"`
+	HasContext       bool                  `json:"has_context"`
+	SanitizedContext string                `json:"sanitized_context,omitempty"`
+	ContextTruncated bool                  `json:"context_truncated"`
+}
+
+// handleGetAlertDetail devolve o contexto já sanitizado sob demanda (Cache-Control: no-store).
+func (h *handler) handleGetAlertDetail(w http.ResponseWriter, r *http.Request) {
+	alert, err := h.ingestAlert.GetByID(r.Context(), r.PathValue("id"))
+	if err != nil {
+		if errors.Is(err, domain.ErrAlertNotFound) {
+			writeError(w, http.StatusNotFound, "alert not found")
+			return
+		}
+		h.logger.Error("failed loading alert detail", "err", err)
+		writeError(w, http.StatusInternalServerError, "failed loading alert detail")
+		return
+	}
+
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, alertDetailResponse{
+		ID:               alert.ID,
+		Timestamp:        alert.Timestamp,
+		Username:         alert.Username,
+		Hostname:         alert.Hostname,
+		URL:              alert.URL,
+		PolicyVersion:    alert.PolicyVersion,
+		RuleIDs:          alert.RuleIDs,
+		Action:           alert.Action,
+		MaskedSnippet:    alert.MaskedSnippet,
+		HasRawSecret:     alert.HasRawSecret || alert.RawSecret != "",
+		HasContext:       alert.HasContext || alert.SanitizedContext != "",
+		SanitizedContext: alert.SanitizedContext,
+		ContextTruncated: alert.ContextTruncated,
+	})
 }
 
 // handleRevealAlert devolve o segredo em texto claro somente após gravar auditoria (fail-closed).
@@ -222,6 +277,7 @@ func (h *handler) handleRevealAlert(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, map[string]string{
 		"alert_id":       alert.ID,
 		"masked_snippet": alert.MaskedSnippet,
@@ -248,6 +304,7 @@ func (h *handler) handleExportAlerts(w http.ResponseWriter, r *http.Request) {
 	if alerts == nil {
 		alerts = []domain.SecurityAlert{}
 	}
+	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, alerts)
 }
 
@@ -302,5 +359,6 @@ func isDomainPolicyError(err error) bool {
 		errors.Is(err, domain.ErrEmptyRulePattern) ||
 		errors.Is(err, domain.ErrInvalidRuleRegex) ||
 		errors.Is(err, domain.ErrInvalidRuleAction) ||
-		errors.Is(err, domain.ErrEmptyRuleReplacement)
+		errors.Is(err, domain.ErrEmptyRuleReplacement) ||
+		errors.Is(err, domain.ErrInvalidMaxContextBytes)
 }

@@ -359,3 +359,186 @@ func TestProxyReplaceRewriteAndFailOpen(t *testing.T) {
 		}
 	})
 }
+
+func TestProxySanitizedContextCaptureAndSkip(t *testing.T) {
+	var mu sync.Mutex
+	var lastReq capturedUpstreamReq
+
+	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rawBody, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		lastReq = capturedUpstreamReq{
+			URL:  r.URL.RequestURI(),
+			Body: append([]byte(nil), rawBody...),
+		}
+		mu.Unlock()
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(rawBody)
+	}))
+	defer upstream.Close()
+
+	caCertPEM, caKeyPEM, err := GenerateSelfSignedCA("Oni Proxy Context Test CA")
+	if err != nil {
+		t.Fatalf("GenerateSelfSignedCA: %v", err)
+	}
+	ca, err := NewCertAuthority(caCertPEM, caKeyPEM)
+	if err != nil {
+		t.Fatalf("NewCertAuthority: %v", err)
+	}
+	upstreamAddr := strings.TrimPrefix(upstream.URL, "https://")
+	upstreamHost := strings.Split(upstreamAddr, ":")[0]
+
+	rules := []domain.RegexRule{
+		{ID: "OPENAI_KEY", Pattern: `sk-[A-Za-z0-9]{12,}`, Action: domain.RuleActionReplace, Replacement: "[CREDENCIAL_REMOVIDA]"},
+		{ID: "AWS_KEY", Pattern: `AKIA[0-9A-Z]{16}`, Action: domain.RuleActionBlock},
+	}
+	policy, err := domain.NewPolicy("ctx-proxy-v1", domain.PolicyModeBlock, []string{upstreamHost}, nil, rules)
+	if err != nil {
+		t.Fatalf("NewPolicy: %v", err)
+	}
+
+	repo := cache.NewMemoryPolicyRepository(policy)
+	disp := &captureDispatcher{}
+	inspector := application.NewInspectRequestUseCase(repo, disp, staticIdentity{})
+
+	upstreamPool := x509.NewCertPool()
+	upstreamPool.AddCert(upstream.Certificate())
+
+	srv, err := NewServer(Config{
+		CA:              ca,
+		Policies:        repo,
+		Inspector:       inspector,
+		MaxInspectBytes: 18 * 1024, // 18 KB para testar prompts > 8 KB e truncamento UTF-8 acima de 18 KB
+		Transport: &http.Transport{
+			TLSClientConfig: &tls.Config{RootCAs: upstreamPool},
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	proxyHTTP := httptest.NewServer(srv)
+	defer proxyHTTP.Close()
+
+	proxyURL, _ := url.Parse(proxyHTTP.URL)
+	proxyPool := x509.NewCertPool()
+	proxyPool.AddCert(ca.RootCert())
+	client := &http.Client{
+		Transport: &http.Transport{
+			Proxy:           http.ProxyURL(proxyURL),
+			TLSClientConfig: &tls.Config{RootCAs: proxyPool},
+		},
+	}
+
+	latestAlert := func() domain.SecurityAlert {
+		list := disp.List()
+		if len(list) == 0 {
+			t.Fatal("expected at least one alert")
+		}
+		return list[len(list)-1]
+	}
+
+	t.Run("> 8 KB prompt captures centered sanitized context with truncated flag", func(t *testing.T) {
+		before := len(disp.List())
+		longText := strings.Repeat("contexto extenso sem credenciais ", 450) + " PERTO AKIAIOSFODNN7EXAMPLE DEPOIS"
+		resp, err := client.Post(upstream.URL+"/chat", "application/json", strings.NewReader(longText))
+		if err != nil {
+			t.Fatalf("Post: %v", err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusForbidden {
+			t.Fatalf("status = %d, want 403", resp.StatusCode)
+		}
+		if len(disp.List()) != before+1 {
+			t.Fatalf("expected 1 alert")
+		}
+		a := latestAlert()
+		if !a.ContextTruncated || len(a.SanitizedContext) > domain.DefaultMaxContextBytes {
+			t.Fatalf("unexpected truncation/size: trunc=%v len=%d", a.ContextTruncated, len(a.SanitizedContext))
+		}
+		if !strings.Contains(a.SanitizedContext, "PERTO AKIA**************** DEPOIS") || strings.Contains(a.SanitizedContext, "AKIAIOSFODNN7EXAMPLE") {
+			t.Fatalf("unexpected SanitizedContext: %q", a.SanitizedContext)
+		}
+	})
+
+	t.Run("gzip textual prompt decompresses and captures replaced context", func(t *testing.T) {
+		var gz bytes.Buffer
+		zw := gzip.NewWriter(&gz)
+		_, _ = zw.Write([]byte(`{"prompt":"Analise sk-gzipPrompt12345 por favor"}`))
+		_ = zw.Close()
+
+		req, _ := http.NewRequest(http.MethodPost, upstream.URL+"/gzip-ctx", &gz)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Content-Encoding", "gzip")
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatalf("Do gzip: %v", err)
+		}
+		_ = resp.Body.Close()
+
+		a := latestAlert()
+		if a.ContextTruncated || a.SanitizedContext != `{"prompt":"Analise [CREDENCIAL_REMOVIDA] por favor"}` {
+			t.Fatalf("unexpected gzip SanitizedContext = (%q, trunc=%v)", a.SanitizedContext, a.ContextTruncated)
+		}
+	})
+
+	t.Run("truncated UTF-8 body > MaxInspectBytes captures context and preserves stream", func(t *testing.T) {
+		// Mais de 18 KB terminando com caracteres multibyte no limite de corte para validar trimIncompleteTrailingUTF8.
+		payload := strings.Repeat("á", 10000) // ~20 KB (> 18 KB MaxInspectBytes)
+		payload = "inicio sk-truncAlert123456 " + payload
+		resp, err := client.Post(upstream.URL+"/big-text", "text/plain; charset=utf-8", strings.NewReader(payload))
+		if err != nil {
+			t.Fatalf("Post big text: %v", err)
+		}
+		_ = resp.Body.Close()
+
+		mu.Lock()
+		got := lastReq
+		mu.Unlock()
+		if string(got.Body) != payload {
+			t.Fatalf("truncated body stream corrupted: got len=%d want=%d", len(got.Body), len(payload))
+		}
+		a := latestAlert()
+		if !a.ContextTruncated || !strings.Contains(a.SanitizedContext, "inicio ") {
+			t.Fatalf("expected truncated textual context, got (%q, trunc=%v)", a.SanitizedContext, a.ContextTruncated)
+		}
+	})
+
+	t.Run("binary application/octet-stream with URL match produces empty context", func(t *testing.T) {
+		before := len(disp.List())
+		bin := []byte{0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0xff}
+		resp, err := client.Post(upstream.URL+"/upload?k=AKIAIOSFODNN7EXAMPLE", "application/octet-stream", bytes.NewReader(bin))
+		if err != nil {
+			t.Fatalf("binary Post: %v", err)
+		}
+		_ = resp.Body.Close()
+		if len(disp.List()) != before+1 {
+			t.Fatal("expected alert from URL match")
+		}
+		a := latestAlert()
+		if a.SanitizedContext != "" || a.ContextTruncated {
+			t.Fatalf("binary request leaked context: (%q, trunc=%v)", a.SanitizedContext, a.ContextTruncated)
+		}
+	})
+
+	t.Run("bypass_tls_domains captures zero context and no alerts", func(t *testing.T) {
+		bypassPol, _ := domain.NewPolicy("bypass-v1", domain.PolicyModeBlock, nil, []string{upstreamHost}, rules)
+		_ = repo.Save(bypassPol)
+		defer func() { _ = repo.Save(policy) }()
+
+		before := len(disp.List())
+		bypassClient := &http.Client{
+			Transport: &http.Transport{
+				Proxy:           http.ProxyURL(proxyURL),
+				TLSClientConfig: &tls.Config{RootCAs: upstreamPool},
+			},
+		}
+		resp, err := bypassClient.Post(upstream.URL+"/bypass", "text/plain", strings.NewReader("AKIAIOSFODNN7EXAMPLE"))
+		if err != nil {
+			t.Fatalf("bypass Post: %v", err)
+		}
+		_ = resp.Body.Close()
+		if len(disp.List()) != before {
+			t.Fatalf("bypass generated %d unexpected alerts", len(disp.List())-before)
+		}
+	})
+}

@@ -73,7 +73,9 @@ func (uc *InspectRequestUseCase) Execute(req domain.InspectionRequest) domain.In
 			Action:        decision.Action,
 			MaskedSnippet: decision.PrimarySnippet(),
 			// Segredos em texto claro vão apenas ao Control Plane (fila bbolt + HTTPS); nunca para logs.
-			RawSecret: strings.Join(decision.CapturedSecrets(), "\n"),
+			RawSecret:        strings.Join(decision.CapturedSecrets(), "\n"),
+			SanitizedContext: decision.SanitizedContext,
+			ContextTruncated: decision.ContextTruncated,
 		}
 		// Descarte controlado se o buffer estiver saturado: Data Plane nunca trava.
 		_ = uc.dispatcher.Enqueue(alert)

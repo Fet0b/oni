@@ -54,6 +54,16 @@ func (s *stubAlertStore) Query(_ context.Context, filter domain.AlertFilter) ([]
 		if filter.Action != "" && a.Action != filter.Action {
 			continue
 		}
+		if !filter.IncludeContext {
+			// Simula a projeção leve do PostgreSQL: expõe apenas os sinalizadores booleanos.
+			a.HasRawSecret = a.RawSecret != ""
+			a.HasContext = a.SanitizedContext != ""
+			a.RawSecret = ""
+			a.SanitizedContext = ""
+		} else {
+			a.HasRawSecret = a.RawSecret != ""
+			a.HasContext = a.SanitizedContext != ""
+		}
 		out = append(out, a)
 		if filter.Limit > 0 && len(out) >= filter.Limit {
 			break
@@ -482,5 +492,194 @@ func TestC2APIReplaceRevealExportAndAudit(t *testing.T) {
 	}
 	if allEvents[1].Action != domain.AuditRevealSecret || allEvents[2].Action != domain.AuditExportAlerts {
 		t.Fatalf("unexpected audit action sequence: %+v", allEvents)
+	}
+}
+
+func TestC2APIPromptContextListDetailAndValidation(t *testing.T) {
+	initial, _ := domain.NewPolicy("v1", domain.PolicyModeBlock, []string{"api.openai.com"}, nil, nil)
+	cached, _ := cache.NewCachedPolicyStore(cache.NewMemoryPolicyRepository(initial), initial)
+	manageUC := application.NewManagePolicyUseCase(cached)
+	alertStore := newStubAlertStore()
+	auditStore := &stubAuditStore{}
+	auditUC := application.NewAuditUseCase(auditStore)
+	ingestUC := application.NewIngestAlertUseCase(alertStore, nil, 0, nil).WithAudit(auditUC)
+
+	srv := httptest.NewServer(NewRouter(RouterConfig{
+		Auth:         AuthConfig{AgentToken: "agent-tok", AdminToken: "admin-tok"},
+		PolicyCache:  cached,
+		ManagePolicy: manageUC,
+		IngestAlert:  ingestUC,
+		Audit:        auditUC,
+	}))
+	defer srv.Close()
+
+	doReq := func(method, path, token, body string) *http.Response {
+		t.Helper()
+		var reader io.Reader
+		if body != "" {
+			reader = strings.NewReader(body)
+		}
+		req, err := http.NewRequest(method, srv.URL+path, reader)
+		if err != nil {
+			t.Fatalf("NewRequest: %v", err)
+		}
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("Do: %v", err)
+		}
+		return resp
+	}
+
+	// 1. POST /api/v1/alerts rejeita sanitized_context > 32768 com 400 Bad Request.
+	oversizedPayload, _ := json.Marshal(domain.SecurityAlert{
+		ID:               "evt-oversized",
+		Timestamp:        time.Now().UTC(),
+		Username:         `CORP\ana`,
+		Hostname:         "WKS-1",
+		URL:              "https://api.openai.com/v1/chat",
+		PolicyVersion:    "v1",
+		RuleIDs:          []string{"OPENAI"},
+		Action:           domain.DecisionReplace,
+		MaskedSnippet:    "sk-p****",
+		SanitizedContext: strings.Repeat("a", domain.MaxAllowedContextBytes+1),
+	})
+	resp := doReq(http.MethodPost, "/api/v1/alerts", "agent-tok", string(oversizedPayload))
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("POST oversized sanitized_context = %d, want 400", resp.StatusCode)
+	}
+
+	// 2. POST /api/v1/alerts aceita alerta com contexto sanitizado + segredo e alerta legado.
+	const rawSecret = "sk-projSecretContext123456"
+	const sanitizedCtx = `{"prompt":"Refatore usando [CREDENCIAL_REMOVIDA]"}`
+	withCtxPayload, _ := json.Marshal(domain.SecurityAlert{
+		ID:               "evt-ctx-1",
+		Timestamp:        time.Now().UTC(),
+		Username:         `CORP\ana`,
+		Hostname:         "WKS-1",
+		URL:              "https://api.openai.com/v1/chat",
+		PolicyVersion:    "v1",
+		RuleIDs:          []string{"OPENAI"},
+		Action:           domain.DecisionReplace,
+		MaskedSnippet:    "sk-p****",
+		RawSecret:        rawSecret,
+		SanitizedContext: sanitizedCtx,
+		ContextTruncated: true,
+	})
+	resp = doReq(http.MethodPost, "/api/v1/alerts", "agent-tok", string(withCtxPayload))
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("POST alert with context = %d, want 202", resp.StatusCode)
+	}
+
+	// 3. GET /api/v1/alerts omite sanitized_context/raw_secret e expõe has_context + context_truncated.
+	resp = doReq(http.MethodGet, "/api/v1/alerts", "admin-tok", "")
+	listBytes, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /alerts = %d, want 200", resp.StatusCode)
+	}
+	if strings.Contains(string(listBytes), sanitizedCtx) || strings.Contains(string(listBytes), rawSecret) {
+		t.Fatalf("GET /alerts leaked context or raw_secret: %s", string(listBytes))
+	}
+	var listed []map[string]any
+	if err := json.Unmarshal(listBytes, &listed); err != nil {
+		t.Fatalf("unmarshal list: %v", err)
+	}
+	if len(listed) != 1 || listed[0]["has_context"] != true || listed[0]["context_truncated"] != true || listed[0]["has_raw_secret"] != true {
+		t.Fatalf("unexpected alert list item: %+v", listed)
+	}
+	if _, hasKey := listed[0]["sanitized_context"]; hasKey {
+		t.Fatalf("GET /alerts must omit sanitized_context key: %+v", listed[0])
+	}
+
+	// 4. GET /api/v1/alerts/{id}: auth, 404, 200 sob demanda com Cache-Control: no-store e sem raw_secret.
+	if r := doReq(http.MethodGet, "/api/v1/alerts/evt-ctx-1", "", ""); r.StatusCode != http.StatusUnauthorized {
+		r.Body.Close()
+		t.Fatalf("GET detail unauth = %d, want 401", r.StatusCode)
+	} else {
+		r.Body.Close()
+	}
+	if r := doReq(http.MethodGet, "/api/v1/alerts/evt-ctx-1", "agent-tok", ""); r.StatusCode != http.StatusForbidden {
+		r.Body.Close()
+		t.Fatalf("GET detail agent = %d, want 403", r.StatusCode)
+	} else {
+		r.Body.Close()
+	}
+	if r := doReq(http.MethodGet, "/api/v1/alerts/evt-unknown", "admin-tok", ""); r.StatusCode != http.StatusNotFound {
+		r.Body.Close()
+		t.Fatalf("GET detail missing = %d, want 404", r.StatusCode)
+	} else {
+		r.Body.Close()
+	}
+
+	resp = doReq(http.MethodGet, "/api/v1/alerts/evt-ctx-1", "admin-tok", "")
+	detailBytes, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || resp.Header.Get("Cache-Control") != "no-store" {
+		t.Fatalf("GET detail = (%d, Cache-Control=%q)", resp.StatusCode, resp.Header.Get("Cache-Control"))
+	}
+	if strings.Contains(string(detailBytes), rawSecret) {
+		t.Fatalf("GET /alerts/{id} leaked raw_secret: %s", string(detailBytes))
+	}
+	var detail map[string]any
+	if err := json.Unmarshal(detailBytes, &detail); err != nil {
+		t.Fatalf("unmarshal detail: %v", err)
+	}
+	if _, hasRawKey := detail["raw_secret"]; hasRawKey {
+		t.Fatalf("GET /alerts/{id} must not contain raw_secret key: %+v", detail)
+	}
+	if detail["sanitized_context"] != sanitizedCtx || detail["context_truncated"] != true || detail["has_context"] != true || detail["has_raw_secret"] != true {
+		t.Fatalf("unexpected alert detail payload: %+v", detail)
+	}
+	// GET /alerts/{id} não deve gravar evento em audit_logs (não expõe segredo em claro).
+	if len(auditStore.Events()) != 0 {
+		t.Fatalf("expected 0 audit events for GET /alerts/{id}, got %+v", auditStore.Events())
+	}
+
+	// 5. PUT /api/v1/policy valida max_context_bytes [256..32768] e preserva capture_context/max_context_bytes em GET /policy.
+	for _, invalid := range []int{128, 65536} {
+		badPol := strings.Replace(`{"version":"v-bad","mode":"block","monitored_domains":[],"bypass_tls_domains":[],"max_context_bytes":__MAX__,"regex_rules":[]}`, "__MAX__", strings.TrimSpace(func() string { b, _ := json.Marshal(invalid); return string(b) }()), 1)
+		r := doReq(http.MethodPut, "/api/v1/policy", "admin-tok", badPol)
+		r.Body.Close()
+		if r.StatusCode != http.StatusBadRequest {
+			t.Fatalf("PUT invalid max_context_bytes (%d) = %d, want 400", invalid, r.StatusCode)
+		}
+	}
+
+	goodCtxPol := `{"version":"v-ctx-cfg","mode":"block","monitored_domains":["api.openai.com"],"bypass_tls_domains":[],"capture_context":false,"max_context_bytes":4096,"regex_rules":[]}`
+	r := doReq(http.MethodPut, "/api/v1/policy", "admin-tok", goodCtxPol)
+	r.Body.Close()
+	if r.StatusCode != http.StatusOK {
+		t.Fatalf("PUT valid context config policy = %d, want 200", r.StatusCode)
+	}
+	resp = doReq(http.MethodGet, "/api/v1/policy", "agent-tok", "")
+	var polResp map[string]any
+	_ = json.NewDecoder(resp.Body).Decode(&polResp)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || polResp["capture_context"] != false || polResp["max_context_bytes"] != float64(4096) {
+		t.Fatalf("GET /policy after context update = (%d, %+v)", resp.StatusCode, polResp)
+	}
+
+	// 6. GET /api/v1/alerts/export devolve sanitized_context + context_truncated + raw_secret e audita export_alerts.
+	resp = doReq(http.MethodGet, "/api/v1/alerts/export?format=csv", "admin-tok", "")
+	expBytes, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || resp.Header.Get("Cache-Control") != "no-store" {
+		t.Fatalf("GET /alerts/export = (%d, Cache-Control=%q)", resp.StatusCode, resp.Header.Get("Cache-Control"))
+	}
+	var exported []domain.SecurityAlert
+	if err := json.Unmarshal(expBytes, &exported); err != nil {
+		t.Fatalf("unmarshal export: %v", err)
+	}
+	if len(exported) != 1 || exported[0].SanitizedContext != sanitizedCtx || !exported[0].ContextTruncated || exported[0].RawSecret != rawSecret {
+		t.Fatalf("unexpected exported prompt context item: %+v", exported)
+	}
+	evs := auditStore.Events()
+	if len(evs) != 2 || evs[0].Action != domain.AuditPublishPolicy || evs[1].Action != domain.AuditExportAlerts {
+		t.Fatalf("expected publish_policy and export_alerts audit events, got %+v", evs)
 	}
 }

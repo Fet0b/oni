@@ -252,6 +252,7 @@ func (s *Server) handleHTTP(w http.ResponseWriter, r *http.Request) {
 		BodySample:    ib.text,
 		BodyTruncated: ib.truncated,
 		BodyIsJSON:    ib.json,
+		BodyTextual:   ib.textual,
 	})
 
 	if decision.Action == domain.DecisionBlock {
@@ -445,6 +446,7 @@ func (s *Server) serveMITMTLSConn(clientConn net.Conn, targetAddr, hostOnly stri
 			BodySample:    ib.text,
 			BodyTruncated: ib.truncated,
 			BodyIsJSON:    ib.json,
+			BodyTextual:   ib.textual,
 		})
 
 		if decision.Action == domain.DecisionBlock {

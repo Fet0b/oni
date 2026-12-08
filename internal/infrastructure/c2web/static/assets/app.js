@@ -4,6 +4,7 @@ import {
   fetchPolicy,
   publishPolicy,
   fetchAlerts,
+  getAlertDetail,
   revealAlertSecret,
   exportAlerts,
 } from "/assets/api.js";
@@ -37,6 +38,8 @@ let alertModalSecret = {
   rawSecret: null,
   visible: false,
 };
+
+let alertModalContextSeq = 0;
 
 const state = {
   token: "",
@@ -473,6 +476,20 @@ function renderAlertsTable() {
     tr.appendChild(el("td", "mono", item.policy_version));
     tr.appendChild(el("td", "mono", item.masked_snippet));
 
+    const tdCtx = document.createElement("td");
+    if (item.has_context === true) {
+      tdCtx.appendChild(
+        el(
+          "span",
+          item.context_truncated ? "badge badge-warn" : "badge badge-info",
+          item.context_truncated ? "Contexto (truncado)" : "Contexto"
+        )
+      );
+    } else {
+      tdCtx.appendChild(el("span", "muted", "—"));
+    }
+    tr.appendChild(tdCtx);
+
     const tdBtn = document.createElement("td");
     const detailBtn = el("button", "btn btn-ghost btn-sm", "Detalhes");
     detailBtn.type = "button";
@@ -518,6 +535,8 @@ function openAlertModal(alert) {
     body.appendChild(dt);
     body.appendChild(dd);
   }
+
+  renderAlertContextSection(alert);
 
   const secretSection = $("alert-secret-section");
   secretSection.replaceChildren();
@@ -613,8 +632,76 @@ function openAlertModal(alert) {
   $("alert-modal").classList.remove("hidden");
 }
 
+function renderAlertContextSection(alert) {
+  alertModalContextSeq += 1;
+  const reqSeq = alertModalContextSeq;
+
+  const statusEl = $("alert-context-status");
+  const preEl = $("alert-context-pre");
+  const truncBadge = $("alert-context-truncated-badge");
+  if (!statusEl || !preEl || !truncBadge) return;
+
+  preEl.textContent = "";
+  preEl.classList.add("hidden");
+  truncBadge.classList.toggle("hidden", alert.context_truncated !== true);
+
+  if (alert.has_context !== true) {
+    statusEl.className = "field-hint";
+    statusEl.textContent =
+      "Contexto de prompt indisponível (evento legado, binário ou captura desativada).";
+    return;
+  }
+
+  statusEl.className = "field-hint";
+  statusEl.textContent = "Carregando contexto sanitizado...";
+
+  getAlertDetail(state.token, alert.id)
+    .then((detail) => {
+      if (reqSeq !== alertModalContextSeq) return;
+      const truncated = detail && detail.context_truncated === true;
+      truncBadge.classList.toggle("hidden", !truncated);
+
+      const text = detail && typeof detail.sanitized_context === "string" ? detail.sanitized_context : "";
+      if (!text) {
+        statusEl.className = "field-hint";
+        statusEl.textContent =
+          "Contexto de prompt indisponível (evento legado, binário ou captura desativada).";
+        preEl.classList.add("hidden");
+        return;
+      }
+
+      statusEl.className = "field-hint hidden";
+      statusEl.textContent = "";
+      // Renderização estritamente segura via textContent (anti-XSS).
+      preEl.textContent = text;
+      preEl.classList.remove("hidden");
+    })
+    .catch((err) => {
+      if (reqSeq !== alertModalContextSeq) return;
+      if (handleAuthErrorIfApplicable(err)) return;
+      statusEl.className = "alert-banner alert-danger";
+      statusEl.textContent = err.message || "Falha ao carregar contexto sanitizado do Control Plane.";
+      preEl.classList.add("hidden");
+    });
+}
+
 function closeAlertModal() {
   clearAlertModalSecret();
+  alertModalContextSeq += 1;
+  const preEl = $("alert-context-pre");
+  if (preEl) {
+    preEl.textContent = "";
+    preEl.classList.add("hidden");
+  }
+  const statusEl = $("alert-context-status");
+  if (statusEl) {
+    statusEl.className = "field-hint";
+    statusEl.textContent = "";
+  }
+  const truncBadge = $("alert-context-truncated-badge");
+  if (truncBadge) {
+    truncBadge.classList.add("hidden");
+  }
   const secretSection = $("alert-secret-section");
   if (secretSection) {
     secretSection.replaceChildren();
@@ -726,6 +813,21 @@ function renderPolicyEditor() {
 
   $("policy-version-input").value = draft.version;
   $("policy-mode-select").value = draft.mode;
+
+  const captureToggle = $("policy-capture-context");
+  const maxBytesInput = $("policy-max-context-bytes");
+  if (captureToggle) {
+    captureToggle.checked = draft.capture_context !== false;
+  }
+  if (maxBytesInput) {
+    maxBytesInput.disabled = draft.capture_context === false;
+    if (document.activeElement !== maxBytesInput) {
+      maxBytesInput.value =
+        draft.max_context_bytes === "" || draft.max_context_bytes === undefined
+          ? ""
+          : String(draft.max_context_bytes);
+    }
+  }
 
   // Aviso de modo alert_only
   $("policy-mode-warning").classList.toggle("hidden", draft.mode !== "alert_only");
@@ -1079,6 +1181,24 @@ function renderPublishDiff(diff) {
       )
     );
   }
+  if (diff.captureContextChange && diff.captureContextChange.changed) {
+    summary.appendChild(
+      el(
+        "p",
+        "",
+        `Captura de contexto sanitizado: ${diff.captureContextChange.from ? "ativada" : "desativada"} → ${diff.captureContextChange.to ? "ativada" : "desativada"}`
+      )
+    );
+  }
+  if (diff.maxContextBytesChange && diff.maxContextBytesChange.changed) {
+    summary.appendChild(
+      el(
+        "p",
+        "",
+        `Limite de contexto: ${diff.maxContextBytesChange.from} B → ${diff.maxContextBytesChange.to} B`
+      )
+    );
+  }
 
   appendDiffList(summary, "Domínios monitorados adicionados", diff.monitoredDomains.added);
   appendDiffList(summary, "Domínios monitorados removidos", diff.monitoredDomains.removed);
@@ -1325,6 +1445,17 @@ function bindEvents() {
   $("policy-mode-select").addEventListener("change", (e) => {
     if (!state.draftPolicy) return;
     state.draftPolicy.mode = e.target.value === "alert_only" ? "alert_only" : "block";
+    markDraftMutated();
+  });
+  $("policy-capture-context").addEventListener("change", (e) => {
+    if (!state.draftPolicy) return;
+    state.draftPolicy.capture_context = Boolean(e.target.checked);
+    markDraftMutated();
+  });
+  $("policy-max-context-bytes").addEventListener("input", (e) => {
+    if (!state.draftPolicy) return;
+    const raw = e.target.value.trim();
+    state.draftPolicy.max_context_bytes = raw === "" ? "" : Number(raw);
     markDraftMutated();
   });
 

@@ -245,3 +245,99 @@ func TestReplaceContractSchemasAndSerialization(t *testing.T) {
 		t.Fatalf("expected ErrEmptyRuleReplacement, got %v", err)
 	}
 }
+
+// TestPromptContextContractSchemasAndSerialization valida o contrato da feature 004:
+// capture_context/max_context_bytes em Policy e sanitized_context/context_truncated em SecurityAlert.
+func TestPromptContextContractSchemasAndSerialization(t *testing.T) {
+	root := filepath.Join("..", "..", "..")
+
+	type policyPropSchema struct {
+		Type    string `json:"type"`
+		Minimum int    `json:"minimum"`
+		Maximum int    `json:"maximum"`
+		Default any    `json:"default"`
+	}
+	type fullSchema struct {
+		Required   []string                    `json:"required"`
+		Properties map[string]policyPropSchema `json:"properties"`
+	}
+	load := func(name string) fullSchema {
+		raw, err := os.ReadFile(filepath.Join(root, "contracts", "schemas", name))
+		if err != nil {
+			t.Fatalf("read %s: %v", name, err)
+		}
+		var s fullSchema
+		if err := json.Unmarshal(raw, &s); err != nil {
+			t.Fatalf("unmarshal %s: %v", name, err)
+		}
+		return s
+	}
+	contains := func(list []string, want string) bool {
+		for _, v := range list {
+			if v == want {
+				return true
+			}
+		}
+		return false
+	}
+
+	polSchema := load("policy.schema.json")
+	capProp, ok := polSchema.Properties["capture_context"]
+	if !ok || capProp.Type != "boolean" || capProp.Default != true {
+		t.Fatalf("policy.schema.json capture_context mismatch: %+v (ok=%v)", capProp, ok)
+	}
+	maxProp, ok := polSchema.Properties["max_context_bytes"]
+	if !ok || maxProp.Type != "integer" || maxProp.Minimum != 256 || maxProp.Maximum != 32768 {
+		t.Fatalf("policy.schema.json max_context_bytes mismatch: %+v (ok=%v)", maxProp, ok)
+	}
+	if contains(polSchema.Required, "capture_context") || contains(polSchema.Required, "max_context_bytes") {
+		t.Fatal("capture_context and max_context_bytes must remain optional for backwards compatibility")
+	}
+
+	alertSchema := load("security-alert.schema.json")
+	if prop, ok := alertSchema.Properties["sanitized_context"]; !ok || prop.Type != "string" {
+		t.Fatalf("security-alert.schema.json sanitized_context mismatch: %+v (ok=%v)", prop, ok)
+	}
+	if prop, ok := alertSchema.Properties["context_truncated"]; !ok || prop.Type != "boolean" {
+		t.Fatalf("security-alert.schema.json context_truncated mismatch: %+v (ok=%v)", prop, ok)
+	}
+	if contains(alertSchema.Required, "sanitized_context") || contains(alertSchema.Required, "context_truncated") {
+		t.Fatal("sanitized_context and context_truncated must remain optional for legacy alerts")
+	}
+
+	// Serialização de SecurityAlert inclui sanitized_context e context_truncated quando presentes.
+	alertBytes, err := json.Marshal(domain.SecurityAlert{
+		ID:               "evt-ctx-1",
+		Action:           domain.DecisionBlock,
+		SanitizedContext: `{"prompt":"use AKIA****************"}`,
+		ContextTruncated: true,
+	})
+	if err != nil {
+		t.Fatalf("marshal SecurityAlert: %v", err)
+	}
+	if !strings.Contains(string(alertBytes), `"sanitized_context"`) || !strings.Contains(string(alertBytes), `"context_truncated":true`) {
+		t.Fatalf("unexpected alert JSON: %s", alertBytes)
+	}
+
+	// ParsePolicyJSON aceita capture_context/max_context_bytes válidos e rejeita fora de [256, 32768].
+	validJSON := `{"version":"v1","mode":"block","monitored_domains":[],"bypass_tls_domains":[],"capture_context":false,"max_context_bytes":4096,"regex_rules":[]}`
+	pol, err := ParsePolicyJSON([]byte(validJSON))
+	if err != nil {
+		t.Fatalf("ParsePolicyJSON valid failed: %v", err)
+	}
+	if pol.ContextCaptureEnabled() || pol.EffectiveMaxContextBytes() != 4096 {
+		t.Fatalf("unexpected parsed context config: enabled=%v effective=%d", pol.ContextCaptureEnabled(), pol.EffectiveMaxContextBytes())
+	}
+
+	for _, invalid := range []int{128, 255, 32769, 65536} {
+		payload := `{"version":"v1","mode":"block","monitored_domains":[],"bypass_tls_domains":[],"max_context_bytes":` + strings.TrimSpace(jsonNumber(invalid)) + `,"regex_rules":[]}`
+		if _, err := ParsePolicyJSON([]byte(payload)); !errors.Is(err, domain.ErrInvalidMaxContextBytes) {
+			t.Fatalf("expected ErrInvalidMaxContextBytes for %d, got %v", invalid, err)
+		}
+	}
+}
+
+func jsonNumber(n int) string {
+	b, _ := json.Marshal(n)
+	return string(b)
+}

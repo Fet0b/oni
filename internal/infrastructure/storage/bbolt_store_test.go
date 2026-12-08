@@ -179,3 +179,58 @@ func TestBBoltStorePreservesRawSecretAndReplaceAction(t *testing.T) {
 		t.Fatalf("round trip lost data: %+v", items[0].Alert)
 	}
 }
+
+func TestBBoltStorePreservesSanitizedContextAndPolicyContextConfig(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "agent-ctx-state.db")
+	store, err := OpenBBoltStore(dbPath, 10)
+	if err != nil {
+		t.Fatalf("OpenBBoltStore error: %v", err)
+	}
+
+	alert := makeTestAlert("evt-ctx-bbolt-1")
+	alert.Action = domain.DecisionReplace
+	alert.RawSecret = "sk-projOffline123456"
+	alert.SanitizedContext = `{"prompt":"... use [CREDENCIAL_REMOVIDA] no deploy"}`
+	alert.ContextTruncated = true
+	if err := store.Append(alert); err != nil {
+		t.Fatalf("Append error: %v", err)
+	}
+
+	disabled := false
+	pol, err := domain.NewPolicy("v-ctx-off", domain.PolicyModeBlock, []string{"api.openai.com"}, nil, nil)
+	if err != nil {
+		t.Fatalf("NewPolicy: %v", err)
+	}
+	if err := pol.ConfigureContext(&disabled, 4096); err != nil {
+		t.Fatalf("ConfigureContext: %v", err)
+	}
+	if err := store.SaveLastValid(pol); err != nil {
+		t.Fatalf("SaveLastValid: %v", err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	reopened, err := OpenBBoltStore(dbPath, 10)
+	if err != nil {
+		t.Fatalf("reopen error: %v", err)
+	}
+	defer reopened.Close()
+
+	items, err := reopened.PeekBatch(10)
+	if err != nil || len(items) != 1 {
+		t.Fatalf("PeekBatch = (%d, %v), want 1", len(items), err)
+	}
+	got := items[0].Alert
+	if got.SanitizedContext != alert.SanitizedContext || !got.ContextTruncated {
+		t.Fatalf("round trip lost prompt context: %+v", got)
+	}
+
+	loadedPol, err := reopened.LoadLastValid()
+	if err != nil || loadedPol == nil {
+		t.Fatalf("LoadLastValid: (%+v, %v)", loadedPol, err)
+	}
+	if loadedPol.ContextCaptureEnabled() || loadedPol.EffectiveMaxContextBytes() != 4096 {
+		t.Fatalf("round trip lost policy context config: enabled=%v max=%d", loadedPol.ContextCaptureEnabled(), loadedPol.EffectiveMaxContextBytes())
+	}
+}

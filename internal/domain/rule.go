@@ -34,6 +34,8 @@ var (
 	ErrDuplicateRuleID      = errors.New("duplicate rule id in policy")
 	ErrEmptyPolicyVersion   = errors.New("policy version must not be empty")
 	ErrInvalidPolicyMode    = errors.New("invalid policy mode (expected block or alert_only)")
+	// ErrInvalidMaxContextBytes rejeita tamanhos de janela de contexto fora do intervalo seguro [256, 32768].
+	ErrInvalidMaxContextBytes = errors.New("max_context_bytes must be between 256 and 32768")
 )
 
 // RegexRule representa uma regra de detecção DLP com expressão regular pré-compilada.
@@ -126,6 +128,15 @@ func (r RegexRule) ReplaceAllLiteral(input, repl string) string {
 		return input
 	}
 	return r.compiled.ReplaceAllLiteralString(input, repl)
+}
+
+// ReplaceAllFunc aplica uma função de sanitização (ex.: MaskSecret) sobre cada
+// correspondência da regra dentro de `input`.
+func (r RegexRule) ReplaceAllFunc(input string, fn func(string) string) string {
+	if r.compiled == nil || input == "" || fn == nil {
+		return input
+	}
+	return r.compiled.ReplaceAllStringFunc(input, fn)
 }
 
 // FindAllString retorna todas as correspondências da regra no texto informado.
