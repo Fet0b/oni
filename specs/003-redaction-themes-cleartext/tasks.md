@@ -5,7 +5,7 @@ description: "Task list for feature 003-redaction-themes-cleartext (In-transit r
 # Tasks: Mascaramento em Trânsito, Revelação Auditada e Configurações de Tema
 
 **Input**: Design documents from `/specs/003-redaction-themes-cleartext/`
-**Prerequisites**: [plan.md](file:///home/fet0b/projetos/anjo/specs/003-redaction-themes-cleartext/plan.md), [spec.md](file:///home/fet0b/projetos/anjo/specs/003-redaction-themes-cleartext/spec.md), [research.md](file:///home/fet0b/projetos/anjo/specs/003-redaction-themes-cleartext/research.md), [data-model.md](file:///home/fet0b/projetos/anjo/specs/003-redaction-themes-cleartext/data-model.md), [contracts/](file:///home/fet0b/projetos/anjo/specs/003-redaction-themes-cleartext/contracts/), [quickstart.md](file:///home/fet0b/projetos/anjo/specs/003-redaction-themes-cleartext/quickstart.md)
+**Prerequisites**: [plan.md](plan.md), [spec.md](spec.md), [research.md](research.md), [data-model.md](data-model.md), [contracts/](contracts/), [quickstart.md](quickstart.md)
 
 **Tests**: Required by Constitution v2.0.0 (Principle VII — unit tests for `domain`/`application`/`infrastructure` with `-race`, PostgreSQL + BBolt integration tests, JSON schema contract tests, and regression check for Telegram masking).
 
@@ -15,7 +15,7 @@ description: "Task list for feature 003-redaction-themes-cleartext (In-transit r
 
 - **[P]**: Can run in parallel (different files, no unresolved dependencies on incomplete tasks)
 - **[Story]**: User story label (`[US1]`, `[US2]`, `[US3]`) — omitted in Setup, Foundational, and Polish phases
-- All constrained model fields reference [data-model.md](file:///home/fet0b/projetos/anjo/specs/003-redaction-themes-cleartext/data-model.md) (`Entity.field`) directly rather than duplicating validation prose
+- All constrained model fields reference [data-model.md](data-model.md) (`Entity.field`) directly rather than duplicating validation prose
 
 ## Path Conventions
 
