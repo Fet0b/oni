@@ -4,8 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -57,6 +60,16 @@ func (s *stubAlertStore) Query(_ context.Context, filter domain.AlertFilter) ([]
 		}
 	}
 	return out, nil
+}
+
+func (s *stubAlertStore) GetByID(_ context.Context, id string) (*domain.SecurityAlert, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	a, ok := s.items[id]
+	if !ok {
+		return nil, domain.ErrAlertNotFound
+	}
+	return &a, nil
 }
 
 type stubTelegramSink struct {
@@ -201,5 +214,273 @@ func TestC2APIRouterContract(t *testing.T) {
 	resp.Body.Close()
 	if len(gotAlerts) != 1 || gotAlerts[0].ID != "evt-1" {
 		t.Fatalf("unexpected GET /alerts response: %+v", gotAlerts)
+	}
+}
+
+type stubAuditStore struct {
+	mu        sync.Mutex
+	events    []domain.AuditEvent
+	recordErr error
+}
+
+func (s *stubAuditStore) Record(_ context.Context, ev domain.AuditEvent) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.recordErr != nil {
+		return s.recordErr
+	}
+	s.events = append(s.events, ev)
+	return nil
+}
+
+func (s *stubAuditStore) Query(_ context.Context, _ domain.AuditFilter) ([]domain.AuditEvent, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]domain.AuditEvent(nil), s.events...), nil
+}
+
+func (s *stubAuditStore) SetRecordError(err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.recordErr = err
+}
+
+func (s *stubAuditStore) Events() []domain.AuditEvent {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]domain.AuditEvent(nil), s.events...)
+}
+
+func TestC2APIReplaceRevealExportAndAudit(t *testing.T) {
+	initial, _ := domain.NewPolicy("v1", domain.PolicyModeBlock, []string{"api.openai.com"}, nil, nil)
+	cached, err := cache.NewCachedPolicyStore(cache.NewMemoryPolicyRepository(initial), initial)
+	if err != nil {
+		t.Fatalf("NewCachedPolicyStore error: %v", err)
+	}
+
+	manageUC := application.NewManagePolicyUseCase(cached)
+	alertStore := newStubAlertStore()
+	auditStore := &stubAuditStore{}
+	auditUC := application.NewAuditUseCase(auditStore)
+	ingestUC := application.NewIngestAlertUseCase(alertStore, nil, 0, nil).WithAudit(auditUC)
+
+	router := NewRouter(RouterConfig{
+		Auth: AuthConfig{
+			AgentToken: "agent-secret-token",
+			AdminToken: "soc-admin-token",
+		},
+		PolicyCache:  cached,
+		ManagePolicy: manageUC,
+		IngestAlert:  ingestUC,
+		Audit:        auditUC,
+	})
+	srv := httptest.NewServer(router)
+	defer srv.Close()
+
+	doReq := func(method, path, token, body string) *http.Response {
+		t.Helper()
+		var bodyReader io.Reader
+		if body != "" {
+			bodyReader = strings.NewReader(body)
+		}
+		req, err := http.NewRequest(method, srv.URL+path, bodyReader)
+		if err != nil {
+			t.Fatalf("NewRequest(%s %s): %v", method, path, err)
+		}
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("Do(%s %s): %v", method, path, err)
+		}
+		return resp
+	}
+
+	// 1. PUT /policy com regra replace sem replacement -> 400.
+	badReplace := `{"version":"v2","mode":"alert_only","monitored_domains":["api.openai.com"],"bypass_tls_domains":[],"regex_rules":[{"id":"OPENAI","pattern":"sk-[a-z]+","action":"replace","replacement":"   "}]}`
+	resp := doReq(http.MethodPut, "/api/v1/policy", "soc-admin-token", badReplace)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("PUT invalid replace policy = %d, want 400", resp.StatusCode)
+	}
+
+	// 2. PUT /policy válido com replace -> 200 + grava publish_policy em audit_logs.
+	goodReplace := `{"version":"v2","mode":"alert_only","monitored_domains":["api.openai.com"],"bypass_tls_domains":[],"regex_rules":[{"id":"OPENAI","pattern":"sk-[a-zA-Z0-9]+","action":"replace","replacement":"[REMOVIDO]"}]}`
+	resp = doReq(http.MethodPut, "/api/v1/policy", "soc-admin-token", goodReplace)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("PUT valid replace policy = %d, want 200", resp.StatusCode)
+	}
+	evs := auditStore.Events()
+	if len(evs) != 1 || evs[0].Action != domain.AuditPublishPolicy || evs[0].TargetID != "v2" {
+		t.Fatalf("expected publish_policy audit event, got %+v", evs)
+	}
+
+	// 3. Agente envia alerta replace com raw_secret e alerta legado sem raw_secret.
+	const rawSecret = "sk-projSecretValue123456"
+	newAlert, _ := json.Marshal(domain.SecurityAlert{
+		ID:            "evt-replace-1",
+		Timestamp:     time.Now().UTC(),
+		Username:      `CORP\ana`,
+		Hostname:      "WKS-AI-01",
+		URL:           "https://api.openai.com/v1/chat",
+		PolicyVersion: "v2",
+		RuleIDs:       []string{"OPENAI"},
+		Action:        domain.DecisionReplace,
+		MaskedSnippet: "sk-p********************",
+		RawSecret:     rawSecret,
+	})
+	legacyAlert, _ := json.Marshal(domain.SecurityAlert{
+		ID:            "evt-legacy-1",
+		Timestamp:     time.Now().UTC().Add(-time.Minute),
+		Username:      `CORP\old`,
+		Hostname:      "WKS-OLD-01",
+		URL:           "https://pastebin.com/old",
+		PolicyVersion: "v1",
+		RuleIDs:       []string{"AWS_KEY"},
+		Action:        domain.DecisionBlock,
+		MaskedSnippet: "AKIA****************",
+	})
+	for _, payload := range [][]byte{newAlert, legacyAlert} {
+		r := doReq(http.MethodPost, "/api/v1/alerts", "agent-secret-token", string(payload))
+		r.Body.Close()
+		if r.StatusCode != http.StatusAccepted {
+			t.Fatalf("POST /alerts = %d, want 202", r.StatusCode)
+		}
+	}
+
+	// 4. GET /api/v1/alerts omite raw_secret e expõe has_raw_secret.
+	resp = doReq(http.MethodGet, "/api/v1/alerts", "soc-admin-token", "")
+	bodyBytes, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /alerts = %d, want 200", resp.StatusCode)
+	}
+	if strings.Contains(string(bodyBytes), "raw_secret") && !strings.Contains(string(bodyBytes), "has_raw_secret") {
+		t.Fatalf("unexpected raw_secret field in GET /alerts")
+	}
+	if strings.Contains(string(bodyBytes), rawSecret) {
+		t.Fatalf("GET /alerts leaked raw secret value in list response")
+	}
+	var listed []map[string]any
+	if err := json.Unmarshal(bodyBytes, &listed); err != nil {
+		t.Fatalf("unmarshal GET /alerts: %v", err)
+	}
+	for _, item := range listed {
+		if _, leaked := item["raw_secret"]; leaked {
+			t.Fatalf("GET /alerts must omit raw_secret key: %+v", item)
+		}
+		if item["id"] == "evt-replace-1" && item["has_raw_secret"] != true {
+			t.Fatalf("expected has_raw_secret=true for evt-replace-1: %+v", item)
+		}
+		if item["id"] == "evt-legacy-1" && item["has_raw_secret"] != false {
+			t.Fatalf("expected has_raw_secret=false for evt-legacy-1: %+v", item)
+		}
+	}
+
+	// Filtro action=replace retorna apenas evt-replace-1.
+	resp = doReq(http.MethodGet, "/api/v1/alerts?action=replace", "soc-admin-token", "")
+	var replaceList []alertListItem
+	_ = json.NewDecoder(resp.Body).Decode(&replaceList)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || len(replaceList) != 1 || replaceList[0].ID != "evt-replace-1" {
+		t.Fatalf("GET /alerts?action=replace = (%d, %+v)", resp.StatusCode, replaceList)
+	}
+
+	// 5. POST /api/v1/alerts/{id}/reveal: auth, 404, 200 + Cache-Control: no-store, fail-closed 500.
+	if r := doReq(http.MethodPost, "/api/v1/alerts/evt-replace-1/reveal", "", ""); r.StatusCode != http.StatusUnauthorized {
+		r.Body.Close()
+		t.Fatalf("reveal unauth = %d, want 401", r.StatusCode)
+	} else {
+		r.Body.Close()
+	}
+	if r := doReq(http.MethodPost, "/api/v1/alerts/evt-replace-1/reveal", "agent-secret-token", ""); r.StatusCode != http.StatusForbidden {
+		r.Body.Close()
+		t.Fatalf("reveal agent token = %d, want 403", r.StatusCode)
+	} else {
+		r.Body.Close()
+	}
+	if r := doReq(http.MethodPost, "/api/v1/alerts/evt-missing/reveal", "soc-admin-token", ""); r.StatusCode != http.StatusNotFound {
+		r.Body.Close()
+		t.Fatalf("reveal missing = %d, want 404", r.StatusCode)
+	} else {
+		r.Body.Close()
+	}
+	if r := doReq(http.MethodPost, "/api/v1/alerts/evt-legacy-1/reveal", "soc-admin-token", ""); r.StatusCode != http.StatusNotFound {
+		r.Body.Close()
+		t.Fatalf("reveal legacy = %d, want 404", r.StatusCode)
+	} else {
+		r.Body.Close()
+	}
+
+	resp = doReq(http.MethodPost, "/api/v1/alerts/evt-replace-1/reveal", "soc-admin-token", "")
+	revealBody, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || resp.Header.Get("Cache-Control") != "no-store" {
+		t.Fatalf("reveal valid = (%d, Cache-Control=%q)", resp.StatusCode, resp.Header.Get("Cache-Control"))
+	}
+	var rev map[string]string
+	_ = json.Unmarshal(revealBody, &rev)
+	if rev["alert_id"] != "evt-replace-1" || rev["raw_secret"] != rawSecret || rev["masked_snippet"] != "sk-p********************" {
+		t.Fatalf("unexpected reveal payload: %+v", rev)
+	}
+
+	auditStore.SetRecordError(errors.New("audit db offline"))
+	resp = doReq(http.MethodPost, "/api/v1/alerts/evt-replace-1/reveal", "soc-admin-token", "")
+	failRevealBody, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusInternalServerError || strings.Contains(string(failRevealBody), rawSecret) {
+		t.Fatalf("reveal fail-closed = (%d, %q)", resp.StatusCode, string(failRevealBody))
+	}
+
+	// 6. GET /api/v1/alerts/export: fail-closed 500, 401/403, 400, 200 csv/json + audit.
+	resp = doReq(http.MethodGet, "/api/v1/alerts/export?format=json", "soc-admin-token", "")
+	failExportBody, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusInternalServerError || strings.Contains(string(failExportBody), rawSecret) {
+		t.Fatalf("export fail-closed = (%d, %q)", resp.StatusCode, string(failExportBody))
+	}
+
+	auditStore.SetRecordError(nil)
+	if r := doReq(http.MethodGet, "/api/v1/alerts/export", "", ""); r.StatusCode != http.StatusUnauthorized {
+		r.Body.Close()
+		t.Fatalf("export unauth = %d, want 401", r.StatusCode)
+	} else {
+		r.Body.Close()
+	}
+	if r := doReq(http.MethodGet, "/api/v1/alerts/export", "agent-secret-token", ""); r.StatusCode != http.StatusForbidden {
+		r.Body.Close()
+		t.Fatalf("export agent = %d, want 403", r.StatusCode)
+	} else {
+		r.Body.Close()
+	}
+	if r := doReq(http.MethodGet, "/api/v1/alerts/export?format=xml", "soc-admin-token", ""); r.StatusCode != http.StatusBadRequest {
+		r.Body.Close()
+		t.Fatalf("export invalid format = %d, want 400", r.StatusCode)
+	} else {
+		r.Body.Close()
+	}
+
+	resp = doReq(http.MethodGet, "/api/v1/alerts/export?hostname=WKS-AI-01&action=replace&format=csv", "soc-admin-token", "")
+	exportBytes, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || resp.Header.Get("Cache-Control") != "no-store" {
+		t.Fatalf("export valid = (%d, Cache-Control=%q)", resp.StatusCode, resp.Header.Get("Cache-Control"))
+	}
+	var exported []domain.SecurityAlert
+	if err := json.Unmarshal(exportBytes, &exported); err != nil {
+		t.Fatalf("unmarshal export JSON: %v", err)
+	}
+	if len(exported) != 1 || exported[0].RawSecret != rawSecret {
+		t.Fatalf("unexpected export payload: %+v", exported)
+	}
+
+	allEvents := auditStore.Events()
+	if len(allEvents) != 3 {
+		t.Fatalf("expected 3 audit events (publish, reveal, export), got %d: %+v", len(allEvents), allEvents)
+	}
+	if allEvents[1].Action != domain.AuditRevealSecret || allEvents[2].Action != domain.AuditExportAlerts {
+		t.Fatalf("unexpected audit action sequence: %+v", allEvents)
 	}
 }

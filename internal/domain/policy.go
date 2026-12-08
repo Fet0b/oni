@@ -10,9 +10,10 @@ import (
 type PolicyMode string
 
 const (
-	// PolicyModeBlock aplica a ação configurada de cada regra (block ou alert_only).
+	// PolicyModeBlock aplica a ação configurada de cada regra (block, replace ou alert_only).
 	PolicyModeBlock PolicyMode = "block"
-	// PolicyModeAlertOnly rebaixa todas as regras para alert_only (modo auditoria).
+	// PolicyModeAlertOnly suspende apenas regras block (rebaixadas para alert_only),
+	// mantendo ativas as regras replace em trânsito (FR-008).
 	PolicyModeAlertOnly PolicyMode = "alert_only"
 )
 

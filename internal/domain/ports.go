@@ -63,6 +63,14 @@ type AlertFilter struct {
 type AlertStore interface {
 	SaveIdempotent(ctx context.Context, alert SecurityAlert) (inserted bool, err error)
 	Query(ctx context.Context, filter AlertFilter) ([]SecurityAlert, error)
+	// GetByID usado pela revelação sob demanda; retorna ErrAlertNotFound quando inexistente.
+	GetByID(ctx context.Context, id string) (*SecurityAlert, error)
+}
+
+// AuditStore persiste Logs de Auditoria imutáveis (somente Record e Query; sem update/delete).
+type AuditStore interface {
+	Record(ctx context.Context, event AuditEvent) error
+	Query(ctx context.Context, filter AuditFilter) ([]AuditEvent, error)
 }
 
 // IdentityResolver resolve usuário corporativo ativo e hostname da estação.

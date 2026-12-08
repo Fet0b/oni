@@ -291,3 +291,64 @@ func TestEmbeddedAssetsStaticSecurityAudit(t *testing.T) {
 		t.Fatalf("WalkDir(static) failed: %v", err)
 	}
 }
+
+func TestEmbeddedFeature003UIContracts(t *testing.T) {
+	readAsset := func(p string) string {
+		t.Helper()
+		b, err := fs.ReadFile(staticFiles, p)
+		if err != nil {
+			t.Fatalf("ReadFile(%q): %v", p, err)
+		}
+		return string(b)
+	}
+
+	indexHTML := readAsset("static/index.html")
+	for _, want := range []string{
+		`id="settings-btn"`,
+		`id="settings-modal"`,
+		`id="rule-action-select"`,
+		`id="rule-replacement-input"`,
+		`id="policy-mode-warning"`,
+		`id="alert-secret-section"`,
+		`oni-purple-ops`,
+		`classic-corporate`,
+	} {
+		if !strings.Contains(indexHTML, want) {
+			t.Fatalf("static/index.html missing %q", want)
+		}
+	}
+
+	stylesCSS := readAsset("static/assets/styles.css")
+	for _, want := range []string{
+		`[data-theme="oni-purple-ops"]`,
+		`[data-theme="classic-corporate"]`,
+		`.badge-replace`,
+		`.secret-reveal-box`,
+	} {
+		if !strings.Contains(stylesCSS, want) {
+			t.Fatalf("static/assets/styles.css missing %q", want)
+		}
+	}
+
+	apiJS := readAsset("static/assets/api.js")
+	if !strings.Contains(apiJS, "revealAlertSecret") || !strings.Contains(apiJS, "exportAlerts") {
+		t.Fatal("static/assets/api.js missing revealAlertSecret or exportAlerts")
+	}
+
+	exportJS := readAsset("static/assets/alerts-export.js")
+	if !strings.Contains(exportJS, "raw_secret") || !strings.Contains(exportJS, "sanitizeCSVCell") {
+		t.Fatal("static/assets/alerts-export.js missing raw_secret or sanitizeCSVCell")
+	}
+
+	policyJS := readAsset("static/assets/policy-logic.js")
+	if !strings.Contains(policyJS, "replacedText") || !strings.Contains(policyJS, "replace") {
+		t.Fatal("static/assets/policy-logic.js missing replace simulation support")
+	}
+
+	appJS := readAsset("static/assets/app.js")
+	for _, want := range []string{"oni_cp_theme", "oni-purple-ops", "classic-corporate", "revealAlertSecret", "exportAlerts"} {
+		if !strings.Contains(appJS, want) {
+			t.Fatalf("static/assets/app.js missing %q", want)
+		}
+	}
+}

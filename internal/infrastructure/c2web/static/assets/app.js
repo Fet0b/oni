@@ -4,6 +4,8 @@ import {
   fetchPolicy,
   publishPolicy,
   fetchAlerts,
+  revealAlertSecret,
+  exportAlerts,
 } from "/assets/api.js";
 import {
   filterAlertsLocally,
@@ -21,6 +23,20 @@ import {
 } from "/assets/policy-logic.js";
 
 const SESSION_KEY = "oni_cp_admin_token";
+const THEME_STORAGE_KEY = "oni_cp_theme";
+const DEFAULT_THEME = "oni-purple-ops";
+const VALID_THEMES = new Set(["oni-purple-ops", "classic-corporate"]);
+
+const themeState = {
+  current: DEFAULT_THEME,
+  storageBlocked: false,
+};
+
+let alertModalSecret = {
+  alertId: null,
+  rawSecret: null,
+  visible: false,
+};
 
 const state = {
   token: "",
@@ -76,11 +92,87 @@ function actionBadge(action) {
   if (action === "block") {
     return el("span", "badge badge-danger", "block");
   }
+  if (action === "replace") {
+    return el("span", "badge badge-replace", "replace");
+  }
   if (action === "alert_only") {
     return el("span", "badge badge-warn", "alert_only");
   }
   return el("span", "badge badge-neutral", String(action || "—"));
 }
+
+// --- Tema e Configurações (US3) ---
+
+function readStoredTheme() {
+  try {
+    const saved = window.localStorage.getItem(THEME_STORAGE_KEY);
+    themeState.storageBlocked = false;
+    if (saved && VALID_THEMES.has(saved)) {
+      return saved;
+    }
+    return DEFAULT_THEME;
+  } catch {
+    themeState.storageBlocked = true;
+    return themeState.current || DEFAULT_THEME;
+  }
+}
+
+function saveStoredTheme(theme) {
+  try {
+    window.localStorage.setItem(THEME_STORAGE_KEY, theme);
+    themeState.storageBlocked = false;
+  } catch {
+    themeState.storageBlocked = true;
+  }
+}
+
+function syncThemeUI() {
+  const radios = document.querySelectorAll('input[name="cp_theme"]');
+  for (const radio of radios) {
+    const checked = radio.value === themeState.current;
+    radio.checked = checked;
+    const card = radio.closest(".theme-option");
+    if (card) {
+      card.classList.toggle("selected", checked);
+    }
+  }
+  const note = $("settings-storage-note");
+  if (note) {
+    if (themeState.storageBlocked) {
+      setBanner(
+        note,
+        "warn",
+        "Armazenamento local bloqueado neste navegador: o tema vale apenas para a sessão atual."
+      );
+    } else {
+      setBanner(note, "warn", "");
+    }
+  }
+}
+
+function applyTheme(theme, { persist = true } = {}) {
+  const next = VALID_THEMES.has(theme) ? theme : DEFAULT_THEME;
+  themeState.current = next;
+  document.documentElement.setAttribute("data-theme", next);
+  if (persist) {
+    saveStoredTheme(next);
+  }
+  syncThemeUI();
+}
+
+function openSettingsModal() {
+  syncThemeUI();
+  $("settings-modal").classList.remove("hidden");
+}
+
+function closeSettingsModal() {
+  const modal = $("settings-modal");
+  if (modal) {
+    modal.classList.add("hidden");
+  }
+}
+
+applyTheme(readStoredTheme(), { persist: false });
 
 // --- Saúde & Sessão (US1) ---
 
@@ -152,6 +244,7 @@ function logout(reason = "") {
   $("overview-alerts-tbody").replaceChildren();
   closeAlertModal();
   closePublishModal();
+  closeSettingsModal();
 
   $("workspace-view").classList.add("hidden");
   $("login-view").classList.remove("hidden");
@@ -261,16 +354,18 @@ function renderOverview() {
         : `Monitorados: ${monCount} | Bypass TLS: ${bypCount}`;
 
     const blockRules = pol.regex_rules.filter((r) => r.action === "block").length;
+    const replaceRules = pol.regex_rules.filter((r) => r.action === "replace").length;
     const alertRules = pol.regex_rules.filter((r) => r.action === "alert_only").length;
     $("kpi-rules-total").textContent = String(pol.regex_rules.length);
-    $("kpi-rules-breakdown").textContent = `${blockRules} block | ${alertRules} alert_only`;
+    $("kpi-rules-breakdown").textContent = `${blockRules} block | ${replaceRules} replace | ${alertRules} alert_only`;
   }
 
   const totalAlerts = state.alerts.length;
   const blockAlerts = state.alerts.filter((a) => a.action === "block").length;
+  const replaceAlerts = state.alerts.filter((a) => a.action === "replace").length;
   const auditAlerts = state.alerts.filter((a) => a.action === "alert_only").length;
   $("kpi-alerts-total").textContent = String(totalAlerts);
-  $("kpi-alerts-breakdown").textContent = `${blockAlerts} block | ${auditAlerts} alert_only`;
+  $("kpi-alerts-breakdown").textContent = `${blockAlerts} block | ${replaceAlerts} replace | ${auditAlerts} alert_only`;
 
   const tbody = $("overview-alerts-tbody");
   const empty = $("overview-alerts-empty");
@@ -389,7 +484,18 @@ function renderAlertsTable() {
   }
 }
 
+function clearAlertModalSecret() {
+  alertModalSecret = {
+    alertId: null,
+    rawSecret: null,
+    visible: false,
+  };
+}
+
 function openAlertModal(alert) {
+  clearAlertModalSecret();
+  alertModalSecret.alertId = alert.id;
+
   const body = $("alert-modal-body");
   body.replaceChildren();
 
@@ -413,10 +519,106 @@ function openAlertModal(alert) {
     body.appendChild(dd);
   }
 
+  const secretSection = $("alert-secret-section");
+  secretSection.replaceChildren();
+
+  if (alert.has_raw_secret === true) {
+    secretSection.appendChild(el("strong", "small", "Credencial Capturada (Revogação / Resposta a Incidentes)"));
+    const valuePre = el("pre", "secret-value-pre", alert.masked_snippet || "****");
+    secretSection.appendChild(valuePre);
+
+    const actions = el("div", "actions-row");
+    const revealBtn = el("button", "btn btn-outline btn-sm", "Revelar Credencial");
+    revealBtn.id = "reveal-secret-btn";
+    revealBtn.type = "button";
+
+    const copyBtn = el("button", "btn btn-primary btn-sm", "Copiar");
+    copyBtn.id = "copy-secret-btn";
+    copyBtn.type = "button";
+
+    actions.appendChild(revealBtn);
+    actions.appendChild(copyBtn);
+    secretSection.appendChild(actions);
+
+    const feedback = el("div", "alert-banner hidden");
+    feedback.setAttribute("role", "status");
+    secretSection.appendChild(feedback);
+
+    const ensureSecretLoaded = async () => {
+      if (alertModalSecret.alertId === alert.id && typeof alertModalSecret.rawSecret === "string") {
+        return alertModalSecret.rawSecret;
+      }
+      const res = await revealAlertSecret(state.token, alert.id);
+      if (alertModalSecret.alertId === alert.id) {
+        alertModalSecret.rawSecret = String(res.raw_secret || "");
+      }
+      return String(res.raw_secret || "");
+    };
+
+    revealBtn.addEventListener("click", async () => {
+      setBanner(feedback, "info", "");
+      if (alertModalSecret.visible && typeof alertModalSecret.rawSecret === "string") {
+        alertModalSecret.visible = false;
+        valuePre.textContent = alert.masked_snippet || "****";
+        revealBtn.textContent = "Revelar Credencial";
+        return;
+      }
+
+      revealBtn.disabled = true;
+      copyBtn.disabled = true;
+      try {
+        const secret = await ensureSecretLoaded();
+        alertModalSecret.visible = true;
+        valuePre.textContent = secret;
+        revealBtn.textContent = "Ocultar Credencial";
+      } catch (err) {
+        if (handleAuthErrorIfApplicable(err)) return;
+        setBanner(feedback, "danger", err.message || "Falha ao revelar credencial em texto claro.");
+      } finally {
+        revealBtn.disabled = false;
+        copyBtn.disabled = false;
+      }
+    });
+
+    copyBtn.addEventListener("click", async () => {
+      setBanner(feedback, "info", "");
+      revealBtn.disabled = true;
+      copyBtn.disabled = true;
+      try {
+        const secret = await ensureSecretLoaded();
+        if (!navigator.clipboard || typeof navigator.clipboard.writeText !== "function") {
+          setBanner(
+            feedback,
+            "warn",
+            "Área de transferência indisponível neste navegador; revele e copie manualmente."
+          );
+          return;
+        }
+        await navigator.clipboard.writeText(secret);
+        setBanner(feedback, "success", "Credencial em texto claro copiada para a área de transferência.");
+      } catch (err) {
+        if (handleAuthErrorIfApplicable(err)) return;
+        setBanner(feedback, "danger", err.message || "Não foi possível copiar a credencial.");
+      } finally {
+        revealBtn.disabled = false;
+        copyBtn.disabled = false;
+      }
+    });
+  } else {
+    secretSection.appendChild(
+      el("p", "field-hint", "Credencial em texto claro indisponível (evento legado).")
+    );
+  }
+
   $("alert-modal").classList.remove("hidden");
 }
 
 function closeAlertModal() {
+  clearAlertModalSecret();
+  const secretSection = $("alert-secret-section");
+  if (secretSection) {
+    secretSection.replaceChildren();
+  }
   $("alert-modal").classList.add("hidden");
 }
 
@@ -614,6 +816,10 @@ function renderRulesTable() {
     tdAct.appendChild(actionBadge(rule.action));
     tr.appendChild(tdAct);
 
+    tr.appendChild(
+      el("td", "mono", rule.action === "replace" ? rule.replacement || "" : "—")
+    );
+
     const tdOps = el("td", "actions-row");
     const editBtn = el("button", "btn btn-ghost btn-sm", "Editar");
     editBtn.type = "button";
@@ -636,11 +842,20 @@ function renderRulesTable() {
   }
 }
 
+function syncRuleReplacementVisibility() {
+  const action = $("rule-action-select").value;
+  const field = $("rule-replacement-field");
+  if (!field) return;
+  field.classList.toggle("hidden", action !== "replace");
+}
+
 function startEditingRule(rule) {
   state.editingRuleId = rule.id;
   $("rule-id-input").value = rule.id;
   $("rule-pattern-input").value = rule.pattern;
   $("rule-action-select").value = rule.action;
+  $("rule-replacement-input").value = rule.action === "replace" ? rule.replacement || "" : "";
+  syncRuleReplacementVisibility();
   $("rule-save-btn").textContent = "Salvar Regra";
   $("rule-cancel-edit-btn").classList.remove("hidden");
   setBanner($("rule-form-error"), "danger", "");
@@ -651,6 +866,8 @@ function resetRuleForm() {
   $("rule-id-input").value = "";
   $("rule-pattern-input").value = "";
   $("rule-action-select").value = "block";
+  $("rule-replacement-input").value = "";
+  syncRuleReplacementVisibility();
   $("rule-save-btn").textContent = "Adicionar Regra";
   $("rule-cancel-edit-btn").classList.add("hidden");
   setBanner($("rule-form-error"), "danger", "");
@@ -663,6 +880,7 @@ function handleRuleFormSubmit(event) {
   const id = $("rule-id-input").value.trim();
   const pattern = $("rule-pattern-input").value;
   const action = $("rule-action-select").value;
+  const replacement = $("rule-replacement-input").value;
   const errBox = $("rule-form-error");
   setBanner(errBox, "danger", "");
 
@@ -672,6 +890,14 @@ function handleRuleFormSubmit(event) {
   }
   if (!pattern) {
     setBanner(errBox, "danger", "Informe a expressão regular (pattern) da regra.");
+    return;
+  }
+  if (action === "replace" && replacement.trim() === "") {
+    setBanner(
+      errBox,
+      "danger",
+      "Regras com ação 'replace' exigem um texto substituto não vazio."
+    );
     return;
   }
 
@@ -684,6 +910,9 @@ function handleRuleFormSubmit(event) {
   }
 
   const nextRule = { id, pattern, action };
+  if (action === "replace") {
+    nextRule.replacement = replacement;
+  }
   if (state.editingRuleId) {
     state.draftPolicy.regex_rules = state.draftPolicy.regex_rules.map((r) =>
       r.id === state.editingRuleId ? nextRule : r
@@ -734,6 +963,8 @@ function handleRunSimulation() {
     verdictLine.appendChild(el("span", "badge badge-ok", "allow (sem inspeção de payload)"));
   } else if (result.finalAction === "block") {
     verdictLine.appendChild(el("span", "badge badge-danger", "block (HTTP 403 Forbidden)"));
+  } else if (result.finalAction === "replace") {
+    verdictLine.appendChild(el("span", "badge badge-replace", "replace (substituição in-place em trânsito)"));
   } else if (result.finalAction === "alert_only") {
     verdictLine.appendChild(el("span", "badge badge-warn", "alert_only (envio intacto + alerta Control Plane)"));
   } else {
@@ -744,15 +975,23 @@ function handleRunSimulation() {
   if (result.matchedRules.length > 0) {
     const ul = el("ul", "diff-list");
     for (const m of result.matchedRules) {
+      const replHint = m.effectiveAction === "replace" ? `, substituto: ${m.replacement}` : "";
       ul.appendChild(
         el(
           "li",
           "small mono",
-          `${m.id} → ação efetiva: ${m.effectiveAction} (amostra mascarada: ${m.matchPreview})`
+          `${m.id} → ação efetiva: ${m.effectiveAction} (amostra mascarada: ${m.matchPreview}${replHint})`
         )
       );
     }
     box.appendChild(ul);
+  }
+
+  if (result.finalAction === "replace" && typeof result.replacedText === "string") {
+    const previewBox = el("div", "stack-sm");
+    previewBox.appendChild(el("strong", "small", "Prévia do Texto após Substituição:"));
+    previewBox.appendChild(el("pre", "sim-replaced-pre", result.replacedText));
+    box.appendChild(previewBox);
   }
 
   for (const w of result.warnings) {
@@ -836,7 +1075,7 @@ function renderPublishDiff(diff) {
       el(
         "p",
         "alert-banner alert-warn",
-        "Atenção: o modo global ficará em alert_only (bloqueios ativos suspensos nas estações)."
+        "Atenção: o modo global ficará em alert_only (bloqueios suspensos nas estações, mas regras replace continuam ativas)."
       )
     );
   }
@@ -848,12 +1087,18 @@ function renderPublishDiff(diff) {
   appendDiffList(
     summary,
     "Regras adicionadas",
-    diff.regexRules.added.map((r) => `${r.id} (${r.action})`)
+    diff.regexRules.added.map((r) =>
+      r.action === "replace" ? `${r.id} (replace → ${r.replacement})` : `${r.id} (${r.action})`
+    )
   );
   appendDiffList(
     summary,
     "Regras modificadas",
-    diff.regexRules.modified.map((m) => `${m.after.id}: ${m.before.action} → ${m.after.action}`)
+    diff.regexRules.modified.map((m) => {
+      const before = m.before.action === "replace" ? `replace(${m.before.replacement || ""})` : m.before.action;
+      const after = m.after.action === "replace" ? `replace(${m.after.replacement || ""})` : m.after.action;
+      return `${m.after.id}: ${before} → ${after}`;
+    })
   );
   appendDiffList(
     summary,
@@ -967,6 +1212,33 @@ function bindEvents() {
   $("login-form").addEventListener("submit", handleLoginSubmit);
   $("logout-btn").addEventListener("click", () => logout(""));
   $("global-refresh-btn").addEventListener("click", loadAllInitialData);
+  $("settings-btn").addEventListener("click", openSettingsModal);
+  $("settings-modal-close").addEventListener("click", closeSettingsModal);
+  $("settings-modal-done").addEventListener("click", closeSettingsModal);
+  $("settings-modal").addEventListener("click", (e) => {
+    if (e.target === $("settings-modal")) {
+      closeSettingsModal();
+    }
+  });
+  for (const radio of document.querySelectorAll('input[name="cp_theme"]')) {
+    radio.addEventListener("change", (e) => {
+      if (e.target.checked) {
+        applyTheme(e.target.value, { persist: true });
+      }
+    });
+  }
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape") return;
+    if (!$("settings-modal").classList.contains("hidden")) {
+      closeSettingsModal();
+    }
+    if (!$("alert-modal").classList.contains("hidden")) {
+      closeAlertModal();
+    }
+    if (!$("publish-modal").classList.contains("hidden")) {
+      closePublishModal();
+    }
+  });
 
   for (const tabBtn of document.querySelectorAll(".nav-tab")) {
     tabBtn.addEventListener("click", () => switchTab(tabBtn.dataset.tab));
@@ -997,14 +1269,32 @@ function bindEvents() {
   $("alerts-autorefresh-toggle").addEventListener("change", syncAutoRefresh);
   $("alerts-autorefresh-interval").addEventListener("change", syncAutoRefresh);
 
-  $("export-csv-btn").addEventListener("click", () => {
-    const visible = filterAlertsLocally(state.alerts, state.localSearch);
-    triggerDownload("oni-alertas.csv", alertsToCSV(visible), "text/csv;charset=utf-8");
-  });
-  $("export-json-btn").addEventListener("click", () => {
-    const visible = filterAlertsLocally(state.alerts, state.localSearch);
-    triggerDownload("oni-alertas.json", alertsToJSON(visible), "application/json;charset=utf-8");
-  });
+  const handleAuditedExport = async (format) => {
+    const errBanner = $("alerts-error-banner");
+    const csvBtn = $("export-csv-btn");
+    const jsonBtn = $("export-json-btn");
+    setBanner(errBanner, "danger", "");
+    csvBtn.disabled = true;
+    jsonBtn.disabled = true;
+    try {
+      const exported = await exportAlerts(state.token, state.alertsFilters, format);
+      const visible = filterAlertsLocally(exported, state.localSearch);
+      if (format === "csv") {
+        triggerDownload("oni-alertas.csv", alertsToCSV(visible), "text/csv;charset=utf-8");
+      } else {
+        triggerDownload("oni-alertas.json", alertsToJSON(visible), "application/json;charset=utf-8");
+      }
+    } catch (err) {
+      if (handleAuthErrorIfApplicable(err)) return;
+      setBanner(errBanner, "danger", err.message || "Falha ao exportar alertas auditados.");
+    } finally {
+      csvBtn.disabled = false;
+      jsonBtn.disabled = false;
+    }
+  };
+
+  $("export-csv-btn").addEventListener("click", () => handleAuditedExport("csv"));
+  $("export-json-btn").addEventListener("click", () => handleAuditedExport("json"));
   $("alert-modal-close").addEventListener("click", closeAlertModal);
 
   // Política
@@ -1064,8 +1354,10 @@ function bindEvents() {
     markDraftMutated();
   });
 
+  $("rule-action-select").addEventListener("change", syncRuleReplacementVisibility);
   $("rule-editor-form").addEventListener("submit", handleRuleFormSubmit);
   $("rule-cancel-edit-btn").addEventListener("click", resetRuleForm);
+  syncRuleReplacementVisibility();
   $("sim-run-btn").addEventListener("click", handleRunSimulation);
 
   $("policy-publish-btn").addEventListener("click", handleOpenPublishModal);

@@ -1,6 +1,9 @@
 package domain
 
 import (
+	"bytes"
+	"encoding/json"
+	"net/url"
 	"sort"
 	"strings"
 )
@@ -20,7 +23,24 @@ type RuleMatch struct {
 	EffectiveAction RuleAction
 	Location        MatchLocation
 	MaskedSnippet   string
+	// RawSecret: valores únicos casados pela regra neste local, na ordem de aparição,
+	// separados por "\n". Só sai da estação rumo ao Control Plane (nunca para logs).
+	RawSecret string
+	// Replacement: texto substituto da regra quando EffectiveAction == replace.
+	Replacement string
 }
+
+// ReplaceMode define como o texto substituto é escapado conforme o contexto em que entra.
+type ReplaceMode uint8
+
+const (
+	// ReplaceModePlain insere o texto substituto literalmente (texto, formulários).
+	ReplaceModePlain ReplaceMode = iota
+	// ReplaceModeJSON escapa aspas, barras e controles para manter o JSON bem formado.
+	ReplaceModeJSON
+	// ReplaceModeURL aplica percent-encoding para manter a URL válida.
+	ReplaceModeURL
+)
 
 // InspectionRequest é a representação pura (desacoplada de net/http) dos dados
 // extraídos de uma requisição web para avaliação pelo motor DLP.
@@ -31,8 +51,10 @@ type InspectionRequest struct {
 	Headers       map[string][]string
 	BodySample    []byte
 	BodyTruncated bool
-	Username      string
-	Hostname      string
+	// BodyIsJSON indica que BodySample é JSON: o texto substituto é escapado como string JSON.
+	BodyIsJSON bool
+	Username   string
+	Hostname   string
 }
 
 // InspectionDecision consolida o veredito final, as regras acionadas e a URL mascarada.
@@ -41,15 +63,37 @@ type InspectionDecision struct {
 	MatchedRules  []RuleMatch
 	PrimaryRuleID string
 	MaskedURL     string
+
+	// ReplacedURL: URL sanitizada (somente quando Action == replace e houve match na URL).
+	ReplacedURL string
+	// ReplacedBody: corpo sanitizado in-place, preservando a ordem original do texto.
+	ReplacedBody []byte
+	// BodyModified indica que ReplacedBody deve substituir o stream enviado ao destino.
+	BodyModified bool
+	// ReplacedHeaders: cabeçalhos sanitizados (chave canônica -> todos os valores).
+	ReplacedHeaders map[string][]string
+
+	// secrets: segredos únicos de toda a requisição, na ordem de aparição (URL, cabeçalhos, corpo).
+	secrets []string
+}
+
+// occurrence guarda a posição de um segredo para ordenar por aparição no conteúdo enviado.
+type occurrence struct {
+	rank   int // 0 = URL, 1 = cabeçalhos, 2 = corpo
+	seq    int // índice da linha de cabeçalho (0 para URL/corpo)
+	offset int // posição do início do match dentro do texto
+	secret string
 }
 
 // Evaluate analisa URL, cabeçalhos e amostra do corpo contra todas as regras pré-compiladas.
-// Quando múltiplas regras casam na mesma requisição (FR-010), `block` prevalece sobre `alert_only`.
+// Precedência (FR-007): block > replace > alert_only. No modo global alert_only apenas as
+// regras block são rebaixadas; as regras replace continuam ativas (FR-008).
 func (p *Policy) Evaluate(req InspectionRequest) InspectionDecision {
 	decision := InspectionDecision{
 		Action:    DecisionAllow,
 		MaskedURL: req.URL,
 	}
+	// Bypass TLS tem precedência máxima (FR-010): nunca lemos nem alteramos o conteúdo.
 	if p == nil || p.DecideDomain(req.Host) != DomainInspect || len(p.RegexRules) == 0 {
 		return decision
 	}
@@ -63,47 +107,55 @@ func (p *Policy) Evaluate(req InspectionRequest) InspectionDecision {
 	sort.Strings(headerKeys)
 
 	var urlSecrets []string
+	var occs []occurrence
 	bodyText := string(req.BodySample)
 
+	// record converte os intervalos casados em RuleMatch + ocorrências ordenáveis.
+	record := func(rule RegexRule, eff RuleAction, loc MatchLocation, rank, seq int, text string) {
+		idxs := rule.FindAllStringIndex(text)
+		if len(idxs) == 0 {
+			return
+		}
+		secrets := make([]string, 0, len(idxs))
+		for _, ix := range idxs {
+			s := text[ix[0]:ix[1]]
+			secrets = append(secrets, s)
+			occs = append(occs, occurrence{rank: rank, seq: seq, offset: ix[0], secret: s})
+		}
+		if loc == LocationURL {
+			urlSecrets = append(urlSecrets, secrets...)
+		}
+		m := RuleMatch{
+			RuleID:          rule.ID,
+			EffectiveAction: eff,
+			Location:        loc,
+			MaskedSnippet:   MaskSecret(secrets[0]),
+			RawSecret:       strings.Join(uniqueStrings(secrets), "\n"),
+		}
+		if eff == RuleActionReplace {
+			m.Replacement = rule.Replacement
+		}
+		decision.MatchedRules = append(decision.MatchedRules, m)
+	}
+
 	for _, rule := range p.RegexRules {
-		effAction := rule.Action
-		if p.Mode == PolicyModeAlertOnly {
-			effAction = RuleActionAlertOnly
+		eff := rule.Action
+		if p.Mode == PolicyModeAlertOnly && eff == RuleActionBlock {
+			eff = RuleActionAlertOnly // Só block é suspenso; replace continua ativa.
 		}
 
-		if matches := rule.FindAllString(req.URL); len(matches) > 0 {
-			urlSecrets = append(urlSecrets, matches...)
-			decision.MatchedRules = append(decision.MatchedRules, RuleMatch{
-				RuleID:          rule.ID,
-				EffectiveAction: effAction,
-				Location:        LocationURL,
-				MaskedSnippet:   MaskSecret(matches[0]),
-			})
-		}
+		record(rule, eff, LocationURL, 0, 0, req.URL)
 
+		headerSeq := 0
 		for _, key := range headerKeys {
 			for _, val := range req.Headers[key] {
-				headerLine := key + ": " + val
-				if matches := rule.FindAllString(headerLine); len(matches) > 0 {
-					decision.MatchedRules = append(decision.MatchedRules, RuleMatch{
-						RuleID:          rule.ID,
-						EffectiveAction: effAction,
-						Location:        LocationHeader,
-						MaskedSnippet:   MaskSecret(matches[0]),
-					})
-				}
+				headerSeq++
+				record(rule, eff, LocationHeader, 1, headerSeq, key+": "+val)
 			}
 		}
 
 		if bodyText != "" {
-			if matches := rule.FindAllString(bodyText); len(matches) > 0 {
-				decision.MatchedRules = append(decision.MatchedRules, RuleMatch{
-					RuleID:          rule.ID,
-					EffectiveAction: effAction,
-					Location:        LocationBody,
-					MaskedSnippet:   MaskSecret(matches[0]),
-				})
-			}
+			record(rule, eff, LocationBody, 2, 0, bodyText)
 		}
 	}
 
@@ -111,26 +163,146 @@ func (p *Policy) Evaluate(req InspectionRequest) InspectionDecision {
 		return decision
 	}
 
+	sort.SliceStable(occs, func(i, j int) bool {
+		a, b := occs[i], occs[j]
+		if a.rank != b.rank {
+			return a.rank < b.rank
+		}
+		if a.seq != b.seq {
+			return a.seq < b.seq
+		}
+		return a.offset < b.offset
+	})
+	ordered := make([]string, 0, len(occs))
+	for _, o := range occs {
+		ordered = append(ordered, o.secret)
+	}
+	decision.secrets = uniqueStrings(ordered)
+
 	if len(urlSecrets) > 0 {
 		decision.MaskedURL = MaskURL(req.URL, urlSecrets)
 	}
 
-	// Resolução de conflito: qualquer match efetivo `block` promove toda a decisão para block.
-	firstAlertID := ""
+	// Resolução de conflito: block > replace > alert_only.
+	firstReplaceID, firstAlertID := "", ""
 	for _, m := range decision.MatchedRules {
-		if m.EffectiveAction == RuleActionBlock {
+		switch m.EffectiveAction {
+		case RuleActionBlock:
 			decision.Action = DecisionBlock
 			decision.PrimaryRuleID = m.RuleID
 			return decision
+		case RuleActionReplace:
+			if firstReplaceID == "" {
+				firstReplaceID = m.RuleID
+			}
+		default:
+			if firstAlertID == "" {
+				firstAlertID = m.RuleID
+			}
 		}
-		if firstAlertID == "" {
-			firstAlertID = m.RuleID
-		}
+	}
+
+	if firstReplaceID != "" {
+		decision.Action = DecisionReplace
+		decision.PrimaryRuleID = firstReplaceID
+		p.applyReplacements(&decision, req, headerKeys)
+		return decision
 	}
 
 	decision.Action = DecisionAlertOnly
 	decision.PrimaryRuleID = firstAlertID
 	return decision
+}
+
+// applyReplacements gera URL/corpo/cabeçalhos sanitizados. A substituição é in-place:
+// só os trechos casados mudam; todo o resto do texto do usuário mantém a ordem original.
+func (p *Policy) applyReplacements(d *InspectionDecision, req InspectionRequest, headerKeys []string) {
+	if out, changed := p.ReplaceText(req.URL, ReplaceModeURL); changed {
+		d.ReplacedURL = out
+	}
+
+	// Corpo truncado (acima do limite de inspeção) não sofre reescrita parcial: fail-open.
+	if !req.BodyTruncated && len(req.BodySample) > 0 {
+		mode := ReplaceModePlain
+		if req.BodyIsJSON {
+			mode = ReplaceModeJSON
+		}
+		if out, changed := p.ReplaceText(string(req.BodySample), mode); changed {
+			d.ReplacedBody = []byte(out)
+			d.BodyModified = true
+		}
+	}
+
+	for _, key := range headerKeys {
+		vals := req.Headers[key]
+		newVals := make([]string, len(vals))
+		changedAny := false
+		for i, v := range vals {
+			out, changed := p.ReplaceText(v, ReplaceModePlain)
+			newVals[i] = out
+			changedAny = changedAny || changed
+		}
+		if changedAny {
+			if d.ReplacedHeaders == nil {
+				d.ReplacedHeaders = make(map[string][]string)
+			}
+			d.ReplacedHeaders[key] = newVals
+		}
+	}
+}
+
+// ReplaceText aplica, na ordem da política, todas as regras `replace` ao texto informado.
+func (p *Policy) ReplaceText(text string, mode ReplaceMode) (string, bool) {
+	if p == nil || text == "" {
+		return text, false
+	}
+	out := text
+	for _, rule := range p.RegexRules {
+		if rule.Action != RuleActionReplace {
+			continue
+		}
+		out = rule.ReplaceAllLiteral(out, escapeReplacement(rule.Replacement, mode))
+	}
+	return out, out != text
+}
+
+func escapeReplacement(repl string, mode ReplaceMode) string {
+	switch mode {
+	case ReplaceModeJSON:
+		var buf bytes.Buffer
+		enc := json.NewEncoder(&buf)
+		enc.SetEscapeHTML(false)
+		_ = enc.Encode(repl) // Encode de string nunca falha.
+		quoted := strings.TrimSuffix(buf.String(), "\n")
+		return quoted[1 : len(quoted)-1] // remove as aspas externas.
+	case ReplaceModeURL:
+		escaped := url.PathEscape(repl)
+		// PathEscape preserva '=' e '&', que atuam como delimitadores em query strings;
+		// escapamos ambos para impedir injeção de parâmetros extras na URL encaminhada.
+		escaped = strings.ReplaceAll(escaped, "&", "%26")
+		escaped = strings.ReplaceAll(escaped, "=", "%3D")
+		return escaped
+	default:
+		return repl
+	}
+}
+
+func uniqueStrings(in []string) []string {
+	seen := make(map[string]struct{}, len(in))
+	out := make([]string, 0, len(in))
+	for _, s := range in {
+		if _, ok := seen[s]; ok {
+			continue
+		}
+		seen[s] = struct{}{}
+		out = append(out, s)
+	}
+	return out
+}
+
+// CapturedSecrets retorna os segredos únicos da requisição na ordem em que aparecem.
+func (d InspectionDecision) CapturedSecrets() []string {
+	return append([]string(nil), d.secrets...)
 }
 
 // UniqueRuleIDs retorna os IDs únicos das regras acionadas preservando a ordem.

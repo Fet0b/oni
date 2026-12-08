@@ -90,3 +90,72 @@ func TestPostgresIntegration(t *testing.T) {
 		t.Fatalf("expected alert %s in query results", alertID)
 	}
 }
+
+// TestPostgresReplaceRawSecretAndAudit valida a migration 002: ação `replace`, coluna
+// raw_secret (ida e volta, com legado vazio) e a tabela audit_logs imutável.
+func TestPostgresReplaceRawSecretAndAudit(t *testing.T) {
+	dsn := os.Getenv("TEST_DATABASE_URL")
+	if dsn == "" {
+		dsn = os.Getenv("DATABASE_URL")
+	}
+	if dsn == "" {
+		t.Skip("TEST_DATABASE_URL / DATABASE_URL not set; skipping PostgreSQL integration test")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	pool, err := OpenPool(ctx, dsn)
+	if err != nil {
+		t.Fatalf("OpenPool error: %v", err)
+	}
+	defer pool.Close()
+	if err := RunMigrations(ctx, pool); err != nil {
+		t.Fatalf("RunMigrations error: %v", err)
+	}
+
+	alerts := NewAlertStore(pool)
+	suffix := time.Now().UnixNano()
+	withSecret := domain.SecurityAlert{
+		ID: fmt.Sprintf("evt-pg-replace-%d", suffix), Timestamp: time.Now().UTC(),
+		Username: `CORP\pg`, Hostname: "WKS-PG-REPLACE", URL: "https://example.test/x",
+		PolicyVersion: "v1", RuleIDs: []string{"OPENAI_KEY"}, Action: domain.DecisionReplace,
+		MaskedSnippet: "sk-p****", RawSecret: "sk-projAlpha\nsk-projBeta",
+	}
+	legacy := withSecret
+	legacy.ID = fmt.Sprintf("evt-pg-legacy-%d", suffix)
+	legacy.Action = domain.DecisionAlertOnly
+	legacy.RawSecret = ""
+
+	for _, a := range []domain.SecurityAlert{withSecret, legacy} {
+		if inserted, err := alerts.SaveIdempotent(ctx, a); err != nil || !inserted {
+			t.Fatalf("SaveIdempotent(%s) = (%v, %v)", a.ID, inserted, err)
+		}
+	}
+
+	got, err := alerts.GetByID(ctx, withSecret.ID)
+	if err != nil || got.RawSecret != withSecret.RawSecret || got.Action != domain.DecisionReplace {
+		t.Fatalf("GetByID = (%+v, %v), want raw_secret and replace action", got, err)
+	}
+	gotLegacy, err := alerts.GetByID(ctx, legacy.ID)
+	if err != nil || gotLegacy.RawSecret != "" {
+		t.Fatalf("legacy GetByID = (%+v, %v), want empty raw_secret", gotLegacy, err)
+	}
+	if _, err := alerts.GetByID(ctx, "evt-does-not-exist"); err != domain.ErrAlertNotFound {
+		t.Fatalf("GetByID missing = %v, want ErrAlertNotFound", err)
+	}
+
+	audit := NewAuditStore(pool)
+	event, err := domain.NewAuditEvent(fmt.Sprintf("aud-pg-%d", suffix), "c2-admin", domain.AuditRevealSecret,
+		domain.AuditTargetAlert, withSecret.ID, map[string]any{"rule_ids": []string{"OPENAI_KEY"}}, time.Now())
+	if err != nil {
+		t.Fatalf("NewAuditEvent: %v", err)
+	}
+	if err := audit.Record(ctx, event); err != nil {
+		t.Fatalf("Record: %v", err)
+	}
+	events, err := audit.Query(ctx, domain.AuditFilter{Action: domain.AuditRevealSecret, TargetID: withSecret.ID})
+	if err != nil || len(events) != 1 || events[0].Actor != "c2-admin" {
+		t.Fatalf("audit Query = (%+v, %v), want 1 event by c2-admin", events, err)
+	}
+}

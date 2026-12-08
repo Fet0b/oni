@@ -123,6 +123,7 @@ func main() {
 	}
 
 	alertStore := postgres.NewAlertStore(pool)
+	auditUC := application.NewAuditUseCase(postgres.NewAuditStore(pool))
 	manageUC := application.NewManagePolicyUseCase(policyCache)
 
 	var tgClient *telegram.Client
@@ -140,7 +141,7 @@ func main() {
 		logger.Info("telegram integration disabled (TELEGRAM_BOT_TOKEN or TELEGRAM_ALLOWED_CHAT_IDS not set)")
 	}
 
-	ingestUC := application.NewIngestAlertUseCase(alertStore, alertSink, 256, logger)
+	ingestUC := application.NewIngestAlertUseCase(alertStore, alertSink, 256, logger).WithAudit(auditUC)
 
 	var bgWG sync.WaitGroup
 	if alertSink != nil {
@@ -167,6 +168,7 @@ func main() {
 		PolicyCache:  policyCache,
 		ManagePolicy: manageUC,
 		IngestAlert:  ingestUC,
+		Audit:        auditUC,
 		Logger:       logger,
 	})
 

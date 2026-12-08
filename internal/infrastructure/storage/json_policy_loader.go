@@ -20,9 +20,10 @@ type policyDTO struct {
 }
 
 type regexDTO struct {
-	ID      string `json:"id"`
-	Pattern string `json:"pattern"`
-	Action  string `json:"action"`
+	ID          string `json:"id"`
+	Pattern     string `json:"pattern"`
+	Action      string `json:"action"`
+	Replacement string `json:"replacement,omitempty"`
 }
 
 // LoadPolicyFromFile lê um arquivo JSON do disco, valida a política e pré-compila as regexes.
@@ -44,9 +45,10 @@ func ParsePolicyJSON(data []byte) (*domain.Policy, error) {
 	rules := make([]domain.RegexRule, 0, len(dto.RegexRules))
 	for _, r := range dto.RegexRules {
 		rules = append(rules, domain.RegexRule{
-			ID:      r.ID,
-			Pattern: r.Pattern,
-			Action:  domain.RuleAction(r.Action),
+			ID:          r.ID,
+			Pattern:     r.Pattern,
+			Action:      domain.RuleAction(r.Action),
+			Replacement: r.Replacement,
 		})
 	}
 
