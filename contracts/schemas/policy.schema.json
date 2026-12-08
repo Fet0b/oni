@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://github.com/Fet0b/anjo/contracts/schemas/policy.schema.json",
+  "$id": "https://github.com/Fet0b/oni/contracts/schemas/policy.schema.json",
   "title": "Policy",
   "description": "Contrato de Política de Segurança DLP/SWG compartilhado entre C2, Agente e arquivos locais.",
   "type": "object",

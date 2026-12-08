@@ -10,7 +10,7 @@ import (
 )
 
 func TestPeekClientHelloSNI_RealTLSHandshakeAndReplay(t *testing.T) {
-	caCertPEM, caKeyPEM, err := GenerateSelfSignedCA("Anjo SNI Test CA")
+	caCertPEM, caKeyPEM, err := GenerateSelfSignedCA("Oni SNI Test CA")
 	if err != nil {
 		t.Fatalf("GenerateSelfSignedCA: %v", err)
 	}

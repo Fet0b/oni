@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://github.com/Fet0b/anjo/contracts/schemas/security-alert.schema.json",
+  "$id": "https://github.com/Fet0b/oni/contracts/schemas/security-alert.schema.json",
   "title": "SecurityAlert",
   "description": "Evento de telemetria DLP com dados sensíveis obrigatoriamente mascarados.",
   "type": "object",

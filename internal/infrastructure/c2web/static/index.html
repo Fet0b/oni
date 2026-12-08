@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Anjo C2 — Console Administrativo SOC</title>
+  <title>Oni — Control Plane</title>
   <link rel="stylesheet" href="/assets/styles.css">
 </head>
 <body>
@@ -12,15 +12,15 @@
     <main id="login-view" class="auth-layout">
       <section class="auth-card" aria-labelledby="login-title">
         <div class="brand-header">
-          <div class="brand-badge" aria-hidden="true">A</div>
+          <img class="brand-badge" src="/assets/oni-mark.svg" alt="" aria-hidden="true">
           <div>
-            <h1 id="login-title">Anjo C2 — Console SOC</h1>
-            <p class="muted">Plano de Controle Centralizado DLP / SWG</p>
+            <h1 id="login-title">ONI // CONTROL PLANE</h1>
+            <p class="muted">Endpoint DLP & Local SWG</p>
           </div>
         </div>
 
         <div class="health-pill-row">
-          <span>Status do C2:</span>
+          <span>Status do Control Plane:</span>
           <span id="login-health-badge" class="badge badge-neutral">Verificando...</span>
           <span id="login-health-version" class="mono muted"></span>
           <button id="login-health-refresh" type="button" class="btn btn-ghost btn-sm">Verificar</button>
@@ -28,7 +28,7 @@
 
         <form id="login-form" class="stack-md" autocomplete="off">
           <div class="field">
-            <label for="admin-token-input">Credencial Administrativa do SOC (<code>C2_ADMIN_TOKEN</code>)</label>
+            <label for="admin-token-input">Credencial Administrativa (<code>C2_ADMIN_TOKEN</code>)</label>
             <div class="input-with-action">
               <input
                 id="admin-token-input"
@@ -49,7 +49,7 @@
           <div id="login-error" class="alert-banner alert-danger hidden" role="alert"></div>
 
           <button id="login-submit-btn" type="submit" class="btn btn-primary btn-block">
-            Entrar no Console SOC
+            Entrar no Control Plane
           </button>
         </form>
       </section>
@@ -59,10 +59,10 @@
     <div id="workspace-view" class="workspace hidden">
       <header class="topbar">
         <div class="topbar-left">
-          <div class="brand-badge sm" aria-hidden="true">A</div>
+          <img class="brand-badge sm" src="/assets/oni-mark.svg" alt="" aria-hidden="true">
           <div>
-            <strong class="topbar-title">Anjo C2</strong>
-            <span class="topbar-sub">Console SOC</span>
+            <strong class="topbar-title">ONI</strong>
+            <span class="topbar-sub">CONTROL PLANE</span>
           </div>
           <nav class="nav-tabs" aria-label="Navegação principal">
             <button type="button" class="nav-tab active" data-tab="overview">Visão Geral</button>
@@ -72,8 +72,8 @@
         </div>
 
         <div class="topbar-right">
-          <div class="status-group" title="Estado em tempo real do servidor C2">
-            <span id="top-health-badge" class="badge badge-neutral">C2: ...</span>
+          <div class="status-group" title="Estado em tempo real do Control Plane">
+            <span id="top-health-badge" class="badge badge-neutral">Control Plane: ...</span>
             <span id="top-policy-version" class="mono muted"></span>
           </div>
           <button id="global-refresh-btn" type="button" class="btn btn-ghost btn-sm">Atualizar</button>
@@ -89,7 +89,7 @@
           <div class="section-header">
             <div>
               <h2>Visão Geral Operacional</h2>
-              <p class="muted">Resumo da política ativa em memória e dos eventos DLP mais recentes no C2.</p>
+              <p class="muted">Resumo da política ativa em memória e dos eventos DLP mais recentes no Control Plane.</p>
             </div>
             <div class="actions-row">
               <button type="button" class="btn btn-outline btn-sm" data-goto="alerts">Investigar Alertas</button>
@@ -99,7 +99,7 @@
 
           <div class="kpi-grid">
             <article class="kpi-card">
-              <span class="kpi-label">Estado do C2</span>
+              <span class="kpi-label">Estado do Control Plane</span>
               <strong id="kpi-c2-status" class="kpi-value">—</strong>
               <span id="kpi-c2-checked" class="kpi-sub muted">Aguardando verificação</span>
             </article>
@@ -145,7 +145,7 @@
                 <tbody id="overview-alerts-tbody"></tbody>
               </table>
             </div>
-            <p id="overview-alerts-empty" class="empty-state hidden">Nenhum alerta recente registrado no C2.</p>
+            <p id="overview-alerts-empty" class="empty-state hidden">Nenhum alerta recente registrado no Control Plane.</p>
           </section>
         </section>
 
@@ -154,7 +154,7 @@
           <div class="section-header">
             <div>
               <h2>Alertas de Segurança DLP</h2>
-              <p class="muted">Consulta centralizada com filtros da API do C2, busca instantânea local e exportação segura.</p>
+              <p class="muted">Consulta centralizada com filtros da API do Control Plane, busca instantânea local e exportação segura.</p>
             </div>
             <div class="actions-row">
               <label class="inline-toggle">
@@ -243,11 +243,11 @@
           <div class="section-header">
             <div>
               <h2>Gestão da Política de Segurança</h2>
-              <p class="muted">Edite em rascunho, simule o impacto localmente e publique atomicamente no C2.</p>
+              <p class="muted">Edite em rascunho, simule o impacto localmente e publique atomicamente no Control Plane.</p>
             </div>
             <div class="actions-row">
               <span id="policy-dirty-badge" class="badge badge-neutral">Sincronizada</span>
-              <button id="policy-reload-btn" type="button" class="btn btn-ghost btn-sm">Recarregar do C2</button>
+              <button id="policy-reload-btn" type="button" class="btn btn-ghost btn-sm">Recarregar do Control Plane</button>
               <button id="policy-discard-btn" type="button" class="btn btn-outline btn-sm" disabled>Descartar Rascunho</button>
               <button id="policy-publish-btn" type="button" class="btn btn-primary btn-sm">Publicar Política</button>
             </div>
@@ -324,7 +324,7 @@
                 <h3>Simulador Local do Rascunho</h3>
                 <span class="badge badge-neutral">100% Local</span>
               </div>
-              <p class="field-hint">Teste o comportamento esperado do rascunho atual antes de publicar no C2.</p>
+              <p class="field-hint">Teste o comportamento esperado do rascunho atual antes de publicar no Control Plane.</p>
               <div class="stack-sm">
                 <div class="field">
                   <label for="sim-domain-input">Domínio ou URL de teste</label>
@@ -438,7 +438,7 @@
         <div id="publish-diff-body" class="stack-md"></div>
         <div class="modal-footer">
           <button id="publish-reload-conflict-btn" type="button" class="btn btn-outline btn-sm hidden">
-            Descartar Meu Rascunho e Recarregar do C2
+            Descartar Meu Rascunho e Recarregar do Control Plane
           </button>
           <button id="publish-cancel-btn" type="button" class="btn btn-ghost btn-sm">Voltar ao Editor</button>
           <button id="publish-confirm-btn" type="button" class="btn btn-primary btn-sm">Confirmar e Publicar</button>

@@ -5,7 +5,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/Fet0b/anjo/internal/domain"
+	"github.com/Fet0b/oni/internal/domain"
 )
 
 func TestMemoryPolicyRepositoryConcurrency(t *testing.T) {

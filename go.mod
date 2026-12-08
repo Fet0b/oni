@@ -1,4 +1,4 @@
-module github.com/Fet0b/anjo
+module github.com/Fet0b/oni
 
 go 1.25.0
 

@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Fet0b/anjo/internal/domain"
+	"github.com/Fet0b/oni/internal/domain"
 )
 
 // ErrInvalidAlert indica que um evento enviado ao C2 não atende ao contrato mínimo.

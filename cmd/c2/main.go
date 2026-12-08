@@ -1,4 +1,4 @@
-// Package main é o ponto de entrada do Plano de Controle (cmd/c2) do Anjo.
+// Package main é o ponto de entrada do Plano de Controle (cmd/c2) do Oni.
 // Conecta PostgreSQL (migrations automáticas), cache write-through em RAM,
 // casos de uso de aplicação, API REST modular (/api/v1/*) e Bot do Telegram SOC.
 package main
@@ -19,14 +19,14 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/Fet0b/anjo/internal/application"
-	"github.com/Fet0b/anjo/internal/domain"
-	"github.com/Fet0b/anjo/internal/infrastructure/c2api"
-	"github.com/Fet0b/anjo/internal/infrastructure/c2web"
-	"github.com/Fet0b/anjo/internal/infrastructure/cache"
-	"github.com/Fet0b/anjo/internal/infrastructure/storage"
-	"github.com/Fet0b/anjo/internal/infrastructure/storage/postgres"
-	"github.com/Fet0b/anjo/internal/infrastructure/telegram"
+	"github.com/Fet0b/oni/internal/application"
+	"github.com/Fet0b/oni/internal/domain"
+	"github.com/Fet0b/oni/internal/infrastructure/c2api"
+	"github.com/Fet0b/oni/internal/infrastructure/c2web"
+	"github.com/Fet0b/oni/internal/infrastructure/cache"
+	"github.com/Fet0b/oni/internal/infrastructure/storage"
+	"github.com/Fet0b/oni/internal/infrastructure/storage/postgres"
+	"github.com/Fet0b/oni/internal/infrastructure/telegram"
 )
 
 type webExposureMode string
@@ -200,7 +200,7 @@ func main() {
 	// em memória (PolicyCache, ManagePolicy, IngestAlert) rodando em goroutines
 	// independentes e sendo encerrados em conjunto via context.Context + Shutdown.
 	go func() {
-		logger.Info("anjo-c2 control plane listening",
+		logger.Info("oni-c2 control plane listening",
 			"addr", *listenAddr,
 			"policy_version", activePolicy.Version,
 			"web_ui_mode", string(webMode),
@@ -213,7 +213,7 @@ func main() {
 
 	if webSrv != nil {
 		go func() {
-			logger.Info("anjo-c2 dedicated SOC web console listening", "web_addr", webSrv.Addr)
+			logger.Info("oni-c2 dedicated web console listening", "web_addr", webSrv.Addr)
 			if err := webSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 				logger.Error("c2 dedicated web server stopped unexpectedly", "err", err)
 				stop()

@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Fet0b/anjo/internal/domain"
-	"github.com/Fet0b/anjo/internal/infrastructure/storage"
+	"github.com/Fet0b/oni/internal/domain"
+	"github.com/Fet0b/oni/internal/infrastructure/storage"
 )
 
 type toggleableSink struct {

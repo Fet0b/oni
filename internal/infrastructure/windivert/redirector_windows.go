@@ -128,7 +128,7 @@ func NewRedirector(cfg Config) (*Redirector, error) {
 
 	dll := windows.NewLazyDLL("WinDivert.dll")
 	if err := dll.Load(); err != nil {
-		return nil, fmt.Errorf("failed loading WinDivert.dll (ensure WinDivert.dll and WinDivert64.sys are next to anjo-agent.exe): %w", err)
+		return nil, fmt.Errorf("failed loading WinDivert.dll (ensure WinDivert.dll and WinDivert64.sys are next to oni-agent.exe): %w", err)
 	}
 
 	return &Redirector{

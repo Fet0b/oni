@@ -16,8 +16,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Fet0b/anjo/internal/application"
-	"github.com/Fet0b/anjo/internal/domain"
+	"github.com/Fet0b/oni/internal/application"
+	"github.com/Fet0b/oni/internal/domain"
 )
 
 // DefaultMaxInspectBytes define o limite padrão de 2 MB para inspeção de corpo (FR-020).
@@ -234,7 +234,7 @@ func (s *Server) handleHTTP(w http.ResponseWriter, r *http.Request) {
 
 	if decision.Action == domain.DecisionBlock {
 		_ = restoredBody.Close()
-		writeForbiddenResponse(w, decision.PrimaryRuleID)
+		writeForbiddenResponse(w, r, decision.PrimaryRuleID, host)
 		return
 	}
 
@@ -412,8 +412,7 @@ func (s *Server) serveMITMTLSConn(clientConn net.Conn, targetAddr, hostOnly stri
 
 		if decision.Action == domain.DecisionBlock {
 			_ = restoredBody.Close()
-			msg := fmt.Sprintf("Blocked by Anjo DLP policy (rule: %s)\n", decision.PrimaryRuleID)
-			_ = writeSimpleHTTPResponse(tlsConn, http.StatusForbidden, msg)
+			_ = writeForbiddenRawResponse(tlsConn, req, decision.PrimaryRuleID, reqHost)
 			return
 		}
 
@@ -482,12 +481,6 @@ func readAndRestoreBody(body io.ReadCloser, maxBytes int64) (sample []byte, trun
 		closer: body,
 	}
 	return sample, truncated, restored, nil
-}
-
-func writeForbiddenResponse(w http.ResponseWriter, ruleID string) {
-	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	w.WriteHeader(http.StatusForbidden)
-	_, _ = fmt.Fprintf(w, "Blocked by Anjo DLP policy (rule: %s)\n", ruleID)
 }
 
 func writeSimpleHTTPResponse(w io.Writer, statusCode int, body string) error {

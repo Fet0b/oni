@@ -15,9 +15,9 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/Fet0b/anjo/internal/application"
-	"github.com/Fet0b/anjo/internal/domain"
-	"github.com/Fet0b/anjo/internal/infrastructure/cache"
+	"github.com/Fet0b/oni/internal/application"
+	"github.com/Fet0b/oni/internal/domain"
+	"github.com/Fet0b/oni/internal/infrastructure/cache"
 )
 
 type captureDispatcher struct {
@@ -76,7 +76,7 @@ func TestProxyMITMIntegration(t *testing.T) {
 	defer plainUpstream.Close()
 
 	// 2. Geramos a Root CA efêmera do proxy MITM.
-	caCertPEM, caKeyPEM, err := GenerateSelfSignedCA("Anjo Test Root CA")
+	caCertPEM, caKeyPEM, err := GenerateSelfSignedCA("Oni Test Root CA")
 	if err != nil {
 		t.Fatalf("GenerateSelfSignedCA error: %v", err)
 	}
@@ -320,7 +320,7 @@ func TestProxyTransparentSNIAndNonTLSIntegration(t *testing.T) {
 		}
 	}()
 
-	caCertPEM, caKeyPEM, err := GenerateSelfSignedCA("Anjo Transparent Test CA")
+	caCertPEM, caKeyPEM, err := GenerateSelfSignedCA("Oni Transparent Test CA")
 	if err != nil {
 		t.Fatalf("GenerateSelfSignedCA: %v", err)
 	}
