@@ -77,6 +77,7 @@
             <span id="top-policy-version" class="mono muted"></span>
           </div>
           <button id="global-refresh-btn" type="button" class="btn btn-ghost btn-sm">Atualizar</button>
+          <button id="settings-btn" type="button" class="btn btn-ghost btn-sm">Configurações</button>
           <button id="logout-btn" type="button" class="btn btn-outline btn-sm">Sair</button>
         </div>
       </header>
@@ -183,8 +184,9 @@
               <div class="field">
                 <label for="filter-action">Ação</label>
                 <select id="filter-action">
-                  <option value="">Todas (block e alert_only)</option>
+                  <option value="">Todas (block, replace e alert_only)</option>
                   <option value="block">block (Bloqueio 403)</option>
+                  <option value="replace">replace (Substituição em Trânsito)</option>
                   <option value="alert_only">alert_only (Somente Alerta)</option>
                 </select>
               </div>
@@ -255,7 +257,7 @@
 
           <div id="policy-feedback-banner" class="alert-banner hidden" role="alert"></div>
           <div id="policy-mode-warning" class="alert-banner alert-warn hidden" role="status">
-            <strong>Atenção — Modo global <code>alert_only</code>:</strong> nenhuma requisição será bloqueada nas estações; todas as violações gerarão apenas alertas de auditoria.
+            <strong>Atenção — Modo global <code>alert_only</code>:</strong> bloqueios (<code>block</code>) estão suspensos nas estações e geram apenas alertas, mas regras de substituição em trânsito (<code>replace</code>) continuam ativas.
           </div>
           <div id="policy-overlap-warning" class="alert-banner alert-warn hidden" role="status"></div>
 
@@ -277,7 +279,7 @@
                   <label for="policy-mode-select">Modo Global (<code>mode</code>)</label>
                   <select id="policy-mode-select">
                     <option value="block">block — Respeita a ação individual de cada regra</option>
-                    <option value="alert_only">alert_only — Auditoria (rebaixa todas as regras para somente alerta)</option>
+                    <option value="alert_only">alert_only — Auditoria (suspende block; mantém replace ativa)</option>
                   </select>
                 </div>
               </div>
@@ -360,8 +362,13 @@
                 <label for="rule-action-select">Ação</label>
                 <select id="rule-action-select">
                   <option value="block">block</option>
+                  <option value="replace">replace</option>
                   <option value="alert_only">alert_only</option>
                 </select>
+              </div>
+              <div id="rule-replacement-field" class="field grow hidden">
+                <label for="rule-replacement-input">Texto Substituto (<code>replacement</code>)</label>
+                <input id="rule-replacement-input" type="text" placeholder="Ex.: [CREDENCIAL_REMOVIDA]">
               </div>
               <div class="filter-actions">
                 <button id="rule-save-btn" type="submit" class="btn btn-primary btn-sm">Adicionar Regra</button>
@@ -378,6 +385,7 @@
                     <th>ID</th>
                     <th>Padrão Regex</th>
                     <th>Ação</th>
+                    <th>Substituição</th>
                     <th>Ações</th>
                   </tr>
                 </thead>
@@ -424,6 +432,7 @@
           <button id="alert-modal-close" type="button" class="btn btn-ghost btn-sm">Fechar</button>
         </div>
         <dl id="alert-modal-body" class="detail-grid"></dl>
+        <div id="alert-secret-section" class="secret-reveal-box"></div>
       </div>
     </div>
 
@@ -442,6 +451,48 @@
           </button>
           <button id="publish-cancel-btn" type="button" class="btn btn-ghost btn-sm">Voltar ao Editor</button>
           <button id="publish-confirm-btn" type="button" class="btn btn-primary btn-sm">Confirmar e Publicar</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- MODAL DE CONFIGURAÇÕES E TEMAS (US3) -->
+    <div id="settings-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="settings-modal-title">
+      <div class="modal-card modal-card-sm">
+        <div class="modal-header">
+          <h3 id="settings-modal-title">Configurações do Painel</h3>
+          <button id="settings-modal-close" type="button" class="btn btn-ghost btn-sm">Fechar</button>
+        </div>
+
+        <div class="stack-md">
+          <p class="field-hint">
+            Personalize a aparência visual do Control Plane neste navegador. Rascunhos de política e filtros ativos não são afetados.
+          </p>
+
+          <fieldset class="settings-fieldset">
+            <legend class="settings-section-label">Tema Visual</legend>
+            <div id="theme-options" class="theme-grid">
+              <label class="theme-option" data-theme-card="oni-purple-ops">
+                <input type="radio" name="cp_theme" value="oni-purple-ops" checked>
+                <div class="theme-option-body">
+                  <strong>Oni Purple Ops</strong>
+                  <span class="field-hint">Tema escuro cyber-ops com tipografia monoespaçada e realce violeta (padrão).</span>
+                </div>
+              </label>
+              <label class="theme-option" data-theme-card="classic-corporate">
+                <input type="radio" name="cp_theme" value="classic-corporate">
+                <div class="theme-option-body">
+                  <strong>Corporativo Clássico</strong>
+                  <span class="field-hint">Tema claro empresarial sóbrio com alto contraste e tipografia sans-serif.</span>
+                </div>
+              </label>
+            </div>
+          </fieldset>
+
+          <div id="settings-storage-note" class="alert-banner alert-warn hidden" role="status"></div>
+        </div>
+
+        <div class="modal-footer">
+          <button id="settings-modal-done" type="button" class="btn btn-primary btn-sm">Concluir</button>
         </div>
       </div>
     </div>

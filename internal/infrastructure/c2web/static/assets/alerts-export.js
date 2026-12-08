@@ -48,7 +48,8 @@ export function sanitizeCSVCell(value) {
 }
 
 /**
- * Serializa os alertas visíveis para CSV seguro preservando o masked_snippet.
+ * Serializa os alertas para CSV seguro incluindo raw_secret (quando disponível)
+ * e neutralizando formula injection via sanitizeCSVCell.
  */
 export function alertsToCSV(alerts) {
   const headers = [
@@ -61,6 +62,7 @@ export function alertsToCSV(alerts) {
     "rule_ids",
     "url",
     "masked_snippet",
+    "raw_secret",
   ];
   const lines = [headers.join(",")];
 
@@ -75,6 +77,7 @@ export function alertsToCSV(alerts) {
       sanitizeCSVCell(Array.isArray(alert.rule_ids) ? alert.rule_ids.join("|") : ""),
       sanitizeCSVCell(alert.url),
       sanitizeCSVCell(alert.masked_snippet),
+      sanitizeCSVCell(alert.raw_secret || ""),
     ];
     lines.push(row.join(","));
   }
@@ -83,8 +86,12 @@ export function alertsToCSV(alerts) {
 }
 
 /**
- * Serializa os alertas visíveis para JSON formatado mantendo o mascaramento.
+ * Serializa os alertas para JSON formatado preservando raw_secret quando presente.
  */
 export function alertsToJSON(alerts) {
-  return `${JSON.stringify(alerts || [], null, 2)}\n`;
+  const normalized = (alerts || []).map((alert) => ({
+    ...alert,
+    raw_secret: typeof alert.raw_secret === "string" ? alert.raw_secret : "",
+  }));
+  return `${JSON.stringify(normalized, null, 2)}\n`;
 }

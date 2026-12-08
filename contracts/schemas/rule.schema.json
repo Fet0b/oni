@@ -6,6 +6,12 @@
   "type": "object",
   "additionalProperties": false,
   "required": ["id", "pattern", "action"],
+  "allOf": [
+    {
+      "if": { "properties": { "action": { "const": "replace" } }, "required": ["action"] },
+      "then": { "required": ["replacement"], "properties": { "replacement": { "pattern": "\\S" } } }
+    }
+  ],
   "properties": {
     "id": {
       "type": "string",
@@ -19,8 +25,12 @@
     },
     "action": {
       "type": "string",
-      "enum": ["block", "alert_only"],
-      "description": "Ação aplicada quando a regra casa: block (403 Forbidden) ou alert_only (permite e alerta)."
+      "enum": ["block", "replace", "alert_only"],
+      "description": "Ação aplicada quando a regra casa: block (403 Forbidden), replace (substitui a credencial pelo texto `replacement` e encaminha) ou alert_only (permite e alerta)."
+    },
+    "replacement": {
+      "type": "string",
+      "description": "Texto substituto usado quando action == replace (obrigatório e não vazio nesse caso)."
     }
   }
 }

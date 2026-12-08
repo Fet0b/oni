@@ -91,6 +91,16 @@ func (s *memAlertStore) Query(_ context.Context, filter domain.AlertFilter) ([]d
 	return out, nil
 }
 
+func (s *memAlertStore) GetByID(_ context.Context, id string) (*domain.SecurityAlert, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	a, ok := s.items[id]
+	if !ok {
+		return nil, domain.ErrAlertNotFound
+	}
+	return &a, nil
+}
+
 type captureAlertSink struct {
 	mu     sync.Mutex
 	alerts []domain.SecurityAlert

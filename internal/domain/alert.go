@@ -1,9 +1,13 @@
 package domain
 
 import (
+	"errors"
 	"strings"
 	"time"
 )
+
+// ErrAlertNotFound indica que o alerta solicitado não existe no repositório central.
+var ErrAlertNotFound = errors.New("alert not found")
 
 // DecisionAction representa o veredito final da inspeção de uma requisição.
 type DecisionAction string
@@ -15,10 +19,14 @@ const (
 	DecisionAlertOnly DecisionAction = "alert_only"
 	// DecisionBlock interrompe a requisição com HTTP 403 Forbidden e notifica o SOC.
 	DecisionBlock DecisionAction = "block"
+	// DecisionReplace encaminha o conteúdo com as credenciais substituídas e notifica o SOC.
+	DecisionReplace DecisionAction = "replace"
 )
 
 // SecurityAlert representa um evento de telemetria gerado pelo motor DLP.
-// Todos os dados sensíveis já devem estar mascarados antes da criação/envio.
+// MaskedSnippet é sempre mascarado; RawSecret carrega o(s) valor(es) original(is) em
+// texto claro apenas para revelação/exportação auditada no Control Plane (Constituição IV).
+// RawSecret NUNCA pode ser escrito em logs técnicos nem enviado a canais externos (Telegram).
 type SecurityAlert struct {
 	ID            string         `json:"id"`
 	Timestamp     time.Time      `json:"timestamp"`
@@ -29,6 +37,9 @@ type SecurityAlert struct {
 	RuleIDs       []string       `json:"rule_ids"`
 	Action        DecisionAction `json:"action"`
 	MaskedSnippet string         `json:"masked_snippet"`
+	// RawSecret: segredos únicos capturados, na ordem em que aparecem, separados por "\n".
+	// Vazio em eventos legados.
+	RawSecret string `json:"raw_secret,omitempty"`
 }
 
 // MaskSecret aplica o padrão corporativo de privacidade (FR-014):

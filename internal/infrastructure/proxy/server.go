@@ -235,12 +235,13 @@ func (s *Server) handleHTTP(w http.ResponseWriter, r *http.Request) {
 		fullURL = "http://" + host + r.URL.RequestURI()
 	}
 
-	sample, truncated, restoredBody, err := readAndRestoreBody(r.Body, s.maxInspectBytes)
+	ib, err := inspectRequestBody(r.Body, r.Header, s.maxInspectBytes)
 	if err != nil {
 		s.logger.Error("failed reading HTTP body", "host", host, "err", err)
 		http.Error(w, "Bad Gateway", http.StatusBadGateway)
 		return
 	}
+	restoredBody := ib.restored
 	r.Body = restoredBody
 
 	decision := s.inspector.Execute(domain.InspectionRequest{
@@ -248,8 +249,9 @@ func (s *Server) handleHTTP(w http.ResponseWriter, r *http.Request) {
 		Method:        r.Method,
 		URL:           fullURL,
 		Headers:       r.Header.Clone(),
-		BodySample:    sample,
-		BodyTruncated: truncated,
+		BodySample:    ib.text,
+		BodyTruncated: ib.truncated,
+		BodyIsJSON:    ib.json,
 	})
 
 	if decision.Action == domain.DecisionBlock {
@@ -268,6 +270,8 @@ func (s *Server) handleHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	outReq.Body = restoredBody
 	removeHopByHopHeaders(outReq.Header)
+	// Substituição in-place de credenciais (FR-006): URL, cabeçalhos e corpo sanitizados.
+	applyReplacement(outReq, ib, decision, s.logger)
 
 	resp, err := s.transport.RoundTrip(outReq)
 	if err != nil {
@@ -424,12 +428,13 @@ func (s *Server) serveMITMTLSConn(clientConn net.Conn, targetAddr, hostOnly stri
 		}
 		fullURL := fmt.Sprintf("https://%s%s", reqHost, req.URL.RequestURI())
 
-		sample, truncated, restoredBody, err := readAndRestoreBody(req.Body, s.maxInspectBytes)
+		ib, err := inspectRequestBody(req.Body, req.Header, s.maxInspectBytes)
 		if err != nil {
 			s.logger.Error("failed reading HTTPS body", "host", hostOnly, "err", err)
 			_ = writeSimpleHTTPResponse(tlsConn, http.StatusBadGateway, "Bad Gateway\n")
 			return
 		}
+		restoredBody := ib.restored
 		req.Body = restoredBody
 
 		decision := s.inspector.Execute(domain.InspectionRequest{
@@ -437,8 +442,9 @@ func (s *Server) serveMITMTLSConn(clientConn net.Conn, targetAddr, hostOnly stri
 			Method:        req.Method,
 			URL:           fullURL,
 			Headers:       req.Header.Clone(),
-			BodySample:    sample,
-			BodyTruncated: truncated,
+			BodySample:    ib.text,
+			BodyTruncated: ib.truncated,
+			BodyIsJSON:    ib.json,
 		})
 
 		if decision.Action == domain.DecisionBlock {
@@ -454,6 +460,7 @@ func (s *Server) serveMITMTLSConn(clientConn net.Conn, targetAddr, hostOnly stri
 		outReq.Host = reqHost
 		outReq.Body = restoredBody
 		removeHopByHopHeaders(outReq.Header)
+		applyReplacement(outReq, ib, decision, s.logger)
 
 		resp, err := s.transport.RoundTrip(outReq)
 		if err != nil {

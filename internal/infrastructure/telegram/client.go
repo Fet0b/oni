@@ -66,8 +66,11 @@ func NewClient(token string, chatIDs []int64, baseURL string) *Client {
 // FormatAlert formata o incidente seguindo exatamente contracts/telegram-bot.md.
 func FormatAlert(alert domain.SecurityAlert) string {
 	header := "🚨 [DLP BLOCK]"
-	if alert.Action == domain.DecisionAlertOnly {
+	switch alert.Action {
+	case domain.DecisionAlertOnly:
 		header = "⚠️ [DLP ALERT]"
+	case domain.DecisionReplace:
+		header = "🔁 [DLP REPLACE]"
 	}
 	ruleList := strings.Join(alert.RuleIDs, ", ")
 	if ruleList == "" {

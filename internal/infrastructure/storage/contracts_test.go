@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -151,5 +152,96 @@ func TestParsePolicyJSONRejectsInvalidPayloads(t *testing.T) {
 				t.Fatalf("expected error wrapping %v, got %v", tc.wantErr, err)
 			}
 		})
+	}
+}
+
+// TestReplaceContractSchemasAndSerialization valida o contrato da feature 003: ação `replace`
+// + `replacement` condicional nas regras e `raw_secret` opcional nos alertas.
+func TestReplaceContractSchemasAndSerialization(t *testing.T) {
+	root := filepath.Join("..", "..", "..")
+
+	type propSchema struct {
+		Enum []string `json:"enum"`
+	}
+	type fullSchema struct {
+		Required   []string              `json:"required"`
+		Properties map[string]propSchema `json:"properties"`
+		AllOf      []json.RawMessage     `json:"allOf"`
+	}
+	load := func(name string) fullSchema {
+		raw, err := os.ReadFile(filepath.Join(root, "contracts", "schemas", name))
+		if err != nil {
+			t.Fatalf("read %s: %v", name, err)
+		}
+		var s fullSchema
+		if err := json.Unmarshal(raw, &s); err != nil {
+			t.Fatalf("unmarshal %s: %v", name, err)
+		}
+		return s
+	}
+	contains := func(list []string, want string) bool {
+		for _, v := range list {
+			if v == want {
+				return true
+			}
+		}
+		return false
+	}
+
+	rule := load("rule.schema.json")
+	if !contains(rule.Properties["action"].Enum, "replace") {
+		t.Fatalf("rule.schema.json action enum missing replace: %v", rule.Properties["action"].Enum)
+	}
+	if _, ok := rule.Properties["replacement"]; !ok {
+		t.Fatal("rule.schema.json missing replacement property")
+	}
+	if len(rule.AllOf) == 0 {
+		t.Fatal("rule.schema.json missing conditional allOf requiring replacement for replace")
+	}
+
+	alert := load("security-alert.schema.json")
+	if !contains(alert.Properties["action"].Enum, "replace") {
+		t.Fatalf("security-alert.schema.json action enum missing replace")
+	}
+	if _, ok := alert.Properties["raw_secret"]; !ok {
+		t.Fatal("security-alert.schema.json missing raw_secret property")
+	}
+	if contains(alert.Required, "raw_secret") {
+		t.Fatal("raw_secret must stay optional so legacy alerts remain valid")
+	}
+
+	// Regra replace serializa `replacement`; regra block o omite.
+	replaceRule, err := domain.NewReplaceRule("OPENAI_KEY", `sk-[A-Za-z0-9]{20,}`, "[CREDENCIAL_REMOVIDA]")
+	if err != nil {
+		t.Fatalf("NewReplaceRule: %v", err)
+	}
+	b, _ := json.Marshal(replaceRule)
+	if !strings.Contains(string(b), `"replacement":"[CREDENCIAL_REMOVIDA]"`) || !strings.Contains(string(b), `"action":"replace"`) {
+		t.Fatalf("unexpected replace rule JSON: %s", b)
+	}
+	blockJSON, _ := json.Marshal(domain.RegexRule{ID: "A", Pattern: "a", Action: domain.RuleActionBlock})
+	if strings.Contains(string(blockJSON), "replacement") {
+		t.Fatalf("block rule must omit replacement: %s", blockJSON)
+	}
+
+	// Alerta replace com texto claro serializa raw_secret; legado o omite.
+	withSecret, _ := json.Marshal(domain.SecurityAlert{ID: "e", Action: domain.DecisionReplace, RawSecret: "sk-x"})
+	if !strings.Contains(string(withSecret), `"raw_secret":"sk-x"`) || !strings.Contains(string(withSecret), `"action":"replace"`) {
+		t.Fatalf("unexpected alert JSON: %s", withSecret)
+	}
+	legacy, _ := json.Marshal(domain.SecurityAlert{ID: "e", Action: domain.DecisionAlertOnly})
+	if strings.Contains(string(legacy), "raw_secret") {
+		t.Fatalf("legacy alert must omit raw_secret: %s", legacy)
+	}
+
+	// Política com regra replace carrega do JSON e recusa replacement vazio.
+	okPolicy := `{"version":"v1","mode":"alert_only","monitored_domains":[],"bypass_tls_domains":[],"regex_rules":[{"id":"K","pattern":"sk-[a-z]+","action":"replace","replacement":"[X]"}]}`
+	pol, err := ParsePolicyJSON([]byte(okPolicy))
+	if err != nil || pol.RegexRules[0].Replacement != "[X]" {
+		t.Fatalf("ParsePolicyJSON replace = (%+v, %v)", pol, err)
+	}
+	badPolicy := `{"version":"v1","mode":"block","monitored_domains":[],"bypass_tls_domains":[],"regex_rules":[{"id":"K","pattern":"sk-[a-z]+","action":"replace","replacement":"   "}]}`
+	if _, err := ParsePolicyJSON([]byte(badPolicy)); !errors.Is(err, domain.ErrEmptyRuleReplacement) {
+		t.Fatalf("expected ErrEmptyRuleReplacement, got %v", err)
 	}
 }

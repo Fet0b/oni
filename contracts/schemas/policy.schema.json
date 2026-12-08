@@ -25,7 +25,7 @@
     "mode": {
       "type": "string",
       "enum": ["block", "alert_only"],
-      "description": "Modo global da política; alert_only rebaixa todas as regras para auditoria."
+      "description": "Modo global da política; alert_only suspende apenas as regras block (rebaixadas a alerta) e mantém as regras replace ativas."
     },
     "monitored_domains": {
       "type": "array",

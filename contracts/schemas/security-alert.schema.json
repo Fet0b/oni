@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/Fet0b/oni/contracts/schemas/security-alert.schema.json",
   "title": "SecurityAlert",
-  "description": "Evento de telemetria DLP com dados sensíveis obrigatoriamente mascarados.",
+  "description": "Evento de telemetria DLP: masked_snippet sempre mascarado; raw_secret opcional (texto claro) só trafega até o Control Plane.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -58,13 +58,17 @@
     },
     "action": {
       "type": "string",
-      "enum": ["block", "alert_only"],
+      "enum": ["block", "replace", "alert_only"],
       "description": "Decisão efetiva aplicada à requisição."
     },
     "masked_snippet": {
       "type": "string",
       "minLength": 1,
       "description": "Trecho mascarado (4 primeiros caracteres + * ou **** se <= 4 caracteres)."
+    },
+    "raw_secret": {
+      "type": "string",
+      "description": "Segredo(s) original(is) em texto claro, separados por \\n, para revelação/exportação auditada no Control Plane (omitido em eventos legados)."
     }
   }
 }
