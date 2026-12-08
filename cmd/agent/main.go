@@ -13,7 +13,6 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -47,6 +46,8 @@ type agentConfig struct {
 	transparentHTTPSListen string
 	serviceName            string
 	logFile                string
+	logMaxBytes            int64
+	logMaxBackups          int
 }
 
 // slogAlertDispatcher implementa domain.AlertDispatcher no modo standalone (sem C2)
@@ -125,6 +126,8 @@ func main() {
 
 	serviceName := flag.String("service-name", winsvc.DefaultServiceName, "Nome do Serviço do Windows registrado no SCM")
 	logFile := flag.String("log-file", "", "Caminho opcional do arquivo de log estruturado (recomendado em Windows Service)")
+	logMaxBytes := flag.Int64("log-max-bytes", defaultLogMaxBytes, "Tamanho máximo em bytes antes de rotacionar --log-file (padrão 10 MB)")
+	logMaxBackups := flag.Int("log-max-backups", defaultLogMaxBackups, "Quantidade máxima de backups rotacionados de --log-file")
 	flag.Parse()
 
 	cfg := agentConfig{
@@ -144,9 +147,11 @@ func main() {
 		transparentHTTPSListen: *transparentHTTPSListen,
 		serviceName:            *serviceName,
 		logFile:                *logFile,
+		logMaxBytes:            *logMaxBytes,
+		logMaxBackups:          *logMaxBackups,
 	}
 
-	logWriter, closeLog, err := openLogWriter(cfg.logFile)
+	logWriter, closeLog, err := openLogWriter(cfg.logFile, cfg.logMaxBytes, cfg.logMaxBackups)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "failed opening log file %q: %v\n", cfg.logFile, err)
 		os.Exit(1)
@@ -413,22 +418,16 @@ func runAgent(ctx context.Context, cfg agentConfig, logger *slog.Logger, ready f
 	return runErr
 }
 
-func openLogWriter(path string) (io.Writer, func() error, error) {
+func openLogWriter(path string, maxBytes int64, maxBackups int) (io.Writer, func() error, error) {
 	trimmed := strings.TrimSpace(path)
 	if trimmed == "" {
 		return os.Stdout, func() error { return nil }, nil
 	}
-	dir := filepath.Dir(trimmed)
-	if dir != "" && dir != "." {
-		if err := os.MkdirAll(dir, 0o750); err != nil {
-			return nil, nil, fmt.Errorf("create log directory: %w", err)
-		}
-	}
-	f, err := os.OpenFile(trimmed, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	rotator, err := newRotatingLogWriter(trimmed, maxBytes, maxBackups)
 	if err != nil {
 		return nil, nil, err
 	}
-	return f, f.Close, nil
+	return rotator, rotator.Close, nil
 }
 
 func parseListenPort(addr string) (uint16, error) {

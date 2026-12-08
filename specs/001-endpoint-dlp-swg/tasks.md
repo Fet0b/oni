@@ -224,3 +224,11 @@ Task: "T041 [P] [US2] Telegram Client em internal/infrastructure/telegram/client
 ### Incremental Delivery (Fases 2 → 3 → 4)
 
 - Cada fase só começa após a anterior estar 100% verde no CI local-first e validada ponta a ponta, respeitando o Princípio VI (Entrega Incremental) e o Princípio VIII (Conventional Commits, branches e atualização do `README.md` no padrão TruffleHog).
+
+---
+
+## Phase 8: Convergence
+
+- [X] T066 Implement thread-safe size-based log file rotation (default 10 MB max per file, retaining up to 3 rotated backup files, with `-race` unit tests) for `--log-file` in `cmd/agent/main.go` and `cmd/agent/main_test.go` per FR-020 (missing)
+- [X] T067 Update `scripts/windows/uninstall.ps1` to prompt interactively whether to remove the Corporate Root CA when neither `-RemoveRootCA` nor `-KeepRootCA` is provided, while preserving non-interactive automation via explicit flags per FR-019 (partial)
+- [X] T068 Update `README.md` and `specs/001-endpoint-dlp-swg/quickstart.md` to document automatic service log rotation (`10 MB` / `3` backups) and the interactive Root CA removal prompt during uninstallation per Constitution VIII (partial)

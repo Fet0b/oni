@@ -223,15 +223,18 @@ docker compose -f deployments/docker-compose.yml ps
 | `--transparent-http-listen` | `0.0.0.0:18080` | Listener transparente HTTP local (porta 80) |
 | `--transparent-https-listen` | `0.0.0.0:18443` | Listener transparente HTTPS/SNI local (porta 443) |
 | `--service-name` | `OniDLPAgent` | Nome do Serviço do Windows registrado no SCM |
-| `--log-file` | `""` *(stdout)* | Arquivo opcional de log estruturado (recomendado como Serviço do Windows) |
+| `--log-file` | `""` *(stdout)* | Arquivo opcional de log estruturado com rotação automática (recomendado como Serviço do Windows) |
+| `--log-max-bytes` | `10485760` *(10 MB)* | Tamanho máximo de `--log-file` antes de rotacionar |
+| `--log-max-backups` | `3` | Quantidade máxima de arquivos históricos rotacionados (`.1`..`.3`) |
 
 ### Serviço do Windows (`OniDLPAgent`), Identidade AD e Provisionamento
 
 - **Ciclo de Vida SCM (`internal/infrastructure/winsvc`)**: no startup, `svc.IsWindowsService()` detecta automaticamente se o processo foi iniciado pelo *Service Control Manager* (rodando como `LocalSystem`) ou em terminal interativo. Comandos `Stop`/`Shutdown` cancelam o `context.Context` e acionam o fechamento prioritário do WinDivert (**Fail-Open**).
-- **Identidade Corporativa (`internal/infrastructure/identity`)**: em Windows (`//go:build windows`), o `SystemResolver` consulta a sessão interativa ativa via `kernel32.dll` (`WTSGetActiveConsoleSessionId`) + `wtsapi32.dll` (`WTSQuerySessionInformationW` + `WTSFreeMemory`) com cache curto (`5s`, `sync.RWMutex`), reportando `DOMÍNIO\usuário` nos alertas em vez de `NT AUTHORITY\SYSTEM` (com fallback automático para `SYSTEM` sem sessão ativa).
+- **Identidade Corporativa (`internal/infrastructure/identity`)**: em Windows (`//go:build windows`), o `SystemResolver` consulta a sessão interativa de console ativa via `kernel32.dll` (`WTSGetActiveConsoleSessionId`) + `wtsapi32.dll` (`WTSQuerySessionInformationW` + `WTSFreeMemory`) com cache curto (`5s`, `sync.RWMutex`), reportando `DOMÍNIO\usuário` nos alertas em vez de `NT AUTHORITY\SYSTEM` (com fallback automático para `SYSTEM` sem sessão de console ativa).
+- **Logs Rotacionados (`--log-file`)**: no modo Serviço do Windows, os logs estruturados são gravados em `%ProgramData%\Oni\logs\oni-agent.log` com rotação automática por tamanho (`10 MB` por arquivo, mantendo até `3` backups rotacionados).
 - **Provisionamento Seguro (`scripts/windows/`)**:
-  - `install.ps1`: instala a Root CA de forma idempotente em `Cert:\LocalMachine\Root`, copia binários/WinDivert para `C:\Program Files\Oni` e dados/certificados para `C:\ProgramData\Oni` com ACLs restritas (`SYSTEM` + `Administrators`), grava `C2_AGENT_TOKEN` exclusivamente na chave protegida `Environment` do serviço no Registro (nunca em `binPath`), aplica SDDL que impede parada por usuários padrão e configura reinício automático em falhas.
-  - `uninstall.ps1`: executa parada graciosa (Fail-Open), remove o serviço do SCM e limpa binários/dados (com `-RemoveRootCA` opcional).
+  - `install.ps1`: instala a Root CA de forma idempotente em `Cert:\LocalMachine\Root`, copia binários/WinDivert para `C:\Program Files\Oni` e dados/certificados para `C:\ProgramData\Oni` com ACLs restritas (`*S-1-5-18` + `*S-1-5-32-544`), grava `C2_AGENT_TOKEN` exclusivamente na chave protegida `Environment` do serviço no Registro (nunca em `binPath`), aplica SDDL que impede parada por usuários padrão e configura reinício automático escalonado em falhas (`5s`/`10s`/`30s`, incluindo código de saída não-zero).
+  - `uninstall.ps1`: executa parada graciosa (Fail-Open), remove o serviço do SCM, pergunta interativamente se deseja remover a Root CA (e aceita `-RemoveRootCA` ou `-KeepRootCA` para execuções automatizadas não-interativas) e limpa binários/dados.
 
 ```powershell
 # Instalação como Administrador no Windows (modo transparente + C2)

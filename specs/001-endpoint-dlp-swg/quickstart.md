@@ -124,10 +124,12 @@ CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -o bin/anjo-agent.exe ./cmd/age
 ```powershell
 .\scripts\windows\install.ps1 -BinaryPath ".\bin\oni-agent.exe" -CACertPath ".\certs\ca.crt"
 ```
-- Verificar serviço ativo: `Get-Service OniDLPAgent` → `Running`.
-- Reiniciar o Windows e validar que o serviço sobe automaticamente (< 30s) e que o campo `username` nos alertas reporta o usuário logado (`DOMÍNIO\usuário`).
+- Verificar serviço ativo: `Get-Service OniDLPAgent` → `Running`, e confirmar geração de log estruturado em `C:\ProgramData\Oni\logs\oni-agent.log` (rotação automática a cada `10 MB`, mantendo até `3` backups).
+- Reiniciar o Windows e validar que o serviço sobe automaticamente (< 30s) e que o campo `username` nos alertas reporta o usuário logado na sessão de console ativa (`DOMÍNIO\usuário`, com fallback `SYSTEM` sem sessão de console ativa).
 - Tentar parar o serviço com conta de usuário padrão (sem elevação) → esperado `Access is denied`.
-- Validar remoção limpa como Administrador:
+- Validar remoção limpa como Administrador (em modo interativo o script pergunta se deve remover a Root CA; para automação use `-RemoveRootCA` ou `-KeepRootCA`):
   ```powershell
   .\scripts\windows\uninstall.ps1
+  # ou em execução automatizada:
+  .\scripts\windows\uninstall.ps1 -RemoveRootCA
   ```
