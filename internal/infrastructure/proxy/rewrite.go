@@ -29,7 +29,10 @@ type inspectedBody struct {
 	gzipped bool
 	// rewritable: textual, dentro do limite e UTF-8 válido, logo seguro para reescrever.
 	rewritable bool
-	json       bool
+	// textual: conteúdo UTF-8 textual (mesmo quando truncado acima do limite de reescrita),
+	// liberado para captura segura de contexto sanitizado ao redor de violações.
+	textual bool
+	json    bool
 }
 
 // inspectRequestBody lê no máximo maxBytes do corpo, restaura o stream e prepara a amostra.
@@ -55,17 +58,44 @@ func inspectRequestBody(body io.ReadCloser, h http.Header, maxBytes int64) (*ins
 	encoding := strings.ToLower(strings.TrimSpace(h.Get("Content-Encoding")))
 	switch encoding {
 	case "", "identity":
-		ib.rewritable = textual && !truncated && utf8.Valid(sample)
+		if truncated {
+			// Em corpos maiores que maxBytes, o corte fixo pode partir uma runa UTF-8 no final;
+			// aparar até 3 bytes incompletos preserva a classificação textual sem ativar reescrita.
+			trimmed := trimIncompleteTrailingUTF8(sample)
+			if textual && utf8.Valid(trimmed) {
+				ib.text = trimmed
+				ib.textual = true
+			}
+			ib.rewritable = false
+		} else {
+			ib.textual = textual && utf8.Valid(sample)
+			ib.rewritable = ib.textual
+		}
 	case "gzip":
 		if !truncated && len(sample) > 0 {
 			if plain, ok := gunzipLimited(sample, maxBytes); ok {
 				ib.text = plain
 				ib.gzipped = true
-				ib.rewritable = textual && utf8.Valid(plain)
+				ib.textual = textual && utf8.Valid(plain)
+				ib.rewritable = ib.textual
 			}
 		}
 	}
 	return ib, nil
+}
+
+// trimIncompleteTrailingUTF8 remove no máximo 3 bytes de uma runa UTF-8 partida
+// exclusivamente pelo corte arbitrário no teto maxBytes do proxy.
+func trimIncompleteTrailingUTF8(b []byte) []byte {
+	for i := 0; i < 3 && len(b) > 0; i++ {
+		r, size := utf8.DecodeLastRune(b)
+		if r == utf8.RuneError && size == 1 {
+			b = b[:len(b)-1]
+			continue
+		}
+		break
+	}
+	return b
 }
 
 func gunzipLimited(data []byte, maxBytes int64) ([]byte, bool) {

@@ -34,8 +34,8 @@ func (s *AlertStore) SaveIdempotent(ctx context.Context, alert domain.SecurityAl
 
 	tag, err := s.pool.Exec(ctx, `
 		INSERT INTO alerts (
-			id, occurred_at, username, hostname, url, policy_version, rule_ids, action, masked_snippet, raw_secret
-		) VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9, $10)
+			id, occurred_at, username, hostname, url, policy_version, rule_ids, action, masked_snippet, raw_secret, sanitized_context, context_truncated
+		) VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9, $10, $11, $12)
 		ON CONFLICT (id) DO NOTHING
 	`,
 		alert.ID,
@@ -48,6 +48,8 @@ func (s *AlertStore) SaveIdempotent(ctx context.Context, alert domain.SecurityAl
 		string(alert.Action),
 		alert.MaskedSnippet,
 		alert.RawSecret,
+		alert.SanitizedContext,
+		alert.ContextTruncated,
 	)
 	if err != nil {
 		return false, fmt.Errorf("insert alert %q: %w", alert.ID, err)
@@ -86,8 +88,13 @@ func (s *AlertStore) Query(ctx context.Context, filter domain.AlertFilter) ([]do
 		conditions = append(conditions, fmt.Sprintf("occurred_at >= $%d", len(args)))
 	}
 
+	columns := alertListColumns
+	if filter.IncludeContext {
+		columns = alertFullColumns
+	}
+
 	var qb strings.Builder
-	qb.WriteString(`SELECT ` + alertColumns + ` FROM alerts`)
+	qb.WriteString(`SELECT ` + columns + ` FROM alerts`)
 	if len(conditions) > 0 {
 		qb.WriteString(" WHERE ")
 		qb.WriteString(strings.Join(conditions, " AND "))
@@ -103,7 +110,15 @@ func (s *AlertStore) Query(ctx context.Context, filter domain.AlertFilter) ([]do
 
 	results := make([]domain.SecurityAlert, 0)
 	for rows.Next() {
-		a, err := scanAlert(rows)
+		var (
+			a   domain.SecurityAlert
+			err error
+		)
+		if filter.IncludeContext {
+			a, err = scanAlertFull(rows)
+		} else {
+			a, err = scanAlertListItem(rows)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -115,12 +130,16 @@ func (s *AlertStore) Query(ctx context.Context, filter domain.AlertFilter) ([]do
 	return results, nil
 }
 
-// alertColumns lista as colunas lidas (inclui raw_secret; a API de listagem o projeta como has_raw_secret).
-const alertColumns = `id, occurred_at, username, hostname, url, policy_version, rule_ids, action, masked_snippet, raw_secret`
+// Projeção completa usada sob demanda em GetByID e na exportação auditada (IncludeContext == true).
+const alertFullColumns = `id, occurred_at, username, hostname, url, policy_version, rule_ids, action, masked_snippet, raw_secret, sanitized_context, context_truncated`
 
-// GetByID busca um alerta pelo ID (consulta parametrizada) para revelação sob demanda.
+// Projeção leve usada na listagem GET /api/v1/alerts (IncludeContext == false):
+// evita trafegar colunas TEXT (raw_secret e sanitized_context) até 500x pela rede.
+const alertListColumns = `id, occurred_at, username, hostname, url, policy_version, rule_ids, action, masked_snippet, (raw_secret <> '') AS has_raw_secret, (sanitized_context <> '') AS has_context, context_truncated`
+
+// GetByID busca um alerta completo pelo ID (consulta parametrizada) para detalhe sob demanda e revelação.
 func (s *AlertStore) GetByID(ctx context.Context, id string) (*domain.SecurityAlert, error) {
-	a, err := scanAlert(s.pool.QueryRow(ctx, `SELECT `+alertColumns+` FROM alerts WHERE id = $1`, id))
+	a, err := scanAlertFull(s.pool.QueryRow(ctx, `SELECT `+alertFullColumns+` FROM alerts WHERE id = $1`, id))
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, domain.ErrAlertNotFound
@@ -135,7 +154,7 @@ type rowScanner interface {
 	Scan(dest ...any) error
 }
 
-func scanAlert(row rowScanner) (domain.SecurityAlert, error) {
+func scanAlertFull(row rowScanner) (domain.SecurityAlert, error) {
 	var (
 		a           domain.SecurityAlert
 		ruleIDsRaw  []byte
@@ -152,8 +171,42 @@ func scanAlert(row rowScanner) (domain.SecurityAlert, error) {
 		&actionValue,
 		&a.MaskedSnippet,
 		&a.RawSecret,
+		&a.SanitizedContext,
+		&a.ContextTruncated,
 	); err != nil {
 		return domain.SecurityAlert{}, fmt.Errorf("scan alert row: %w", err)
+	}
+	if err := json.Unmarshal(ruleIDsRaw, &a.RuleIDs); err != nil {
+		return domain.SecurityAlert{}, fmt.Errorf("unmarshal alert rule_ids: %w", err)
+	}
+	a.Action = domain.DecisionAction(actionValue)
+	a.Timestamp = a.Timestamp.UTC()
+	a.HasRawSecret = a.RawSecret != ""
+	a.HasContext = a.SanitizedContext != ""
+	return a, nil
+}
+
+func scanAlertListItem(row rowScanner) (domain.SecurityAlert, error) {
+	var (
+		a           domain.SecurityAlert
+		ruleIDsRaw  []byte
+		actionValue string
+	)
+	if err := row.Scan(
+		&a.ID,
+		&a.Timestamp,
+		&a.Username,
+		&a.Hostname,
+		&a.URL,
+		&a.PolicyVersion,
+		&ruleIDsRaw,
+		&actionValue,
+		&a.MaskedSnippet,
+		&a.HasRawSecret,
+		&a.HasContext,
+		&a.ContextTruncated,
+	); err != nil {
+		return domain.SecurityAlert{}, fmt.Errorf("scan lightweight alert row: %w", err)
 	}
 	if err := json.Unmarshal(ruleIDsRaw, &a.RuleIDs); err != nil {
 		return domain.SecurityAlert{}, fmt.Errorf("unmarshal alert rule_ids: %w", err)

@@ -352,3 +352,68 @@ func TestEmbeddedFeature003UIContracts(t *testing.T) {
 		}
 	}
 }
+
+func TestEmbeddedFeature004UIContracts(t *testing.T) {
+	readAsset := func(p string) string {
+		t.Helper()
+		b, err := fs.ReadFile(staticFiles, p)
+		if err != nil {
+			t.Fatalf("ReadFile(%q): %v", p, err)
+		}
+		return string(b)
+	}
+
+	indexHTML := readAsset("static/index.html")
+	for _, want := range []string{
+		`id="policy-capture-context"`,
+		`id="policy-max-context-bytes"`,
+		`id="alert-context-section"`,
+		`id="alert-context-truncated-badge"`,
+		`id="alert-context-status"`,
+		`id="alert-context-pre"`,
+	} {
+		if !strings.Contains(indexHTML, want) {
+			t.Fatalf("static/index.html missing %q", want)
+		}
+	}
+
+	stylesCSS := readAsset("static/assets/styles.css")
+	for _, want := range []string{`.context-viewer-box`, `.context-viewer-pre`} {
+		if !strings.Contains(stylesCSS, want) {
+			t.Fatalf("static/assets/styles.css missing %q", want)
+		}
+	}
+
+	apiJS := readAsset("static/assets/api.js")
+	if count := strings.Count(apiJS, "export async function getAlertDetail"); count != 1 {
+		t.Fatalf("static/assets/api.js getAlertDetail export count = %d, want 1", count)
+	}
+
+	exportJS := readAsset("static/assets/alerts-export.js")
+	for _, want := range []string{"sanitized_context", "context_truncated", "sanitizeCSVCell"} {
+		if !strings.Contains(exportJS, want) {
+			t.Fatalf("static/assets/alerts-export.js missing %q", want)
+		}
+	}
+
+	policyJS := readAsset("static/assets/policy-logic.js")
+	for _, want := range []string{"capture_context", "max_context_bytes", "256", "32768"} {
+		if !strings.Contains(policyJS, want) {
+			t.Fatalf("static/assets/policy-logic.js missing %q", want)
+		}
+	}
+
+	appJS := readAsset("static/assets/app.js")
+	for _, want := range []string{
+		"getAlertDetail",
+		"alert-context-pre",
+		"alert-context-status",
+		"policy-capture-context",
+		"policy-max-context-bytes",
+		".textContent",
+	} {
+		if !strings.Contains(appJS, want) {
+			t.Fatalf("static/assets/app.js missing %q", want)
+		}
+	}
+}

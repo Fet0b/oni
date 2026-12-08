@@ -97,6 +97,23 @@ func (uc *IngestAlertUseCase) Query(ctx context.Context, filter domain.AlertFilt
 	return uc.store.Query(ctx, filter)
 }
 
+// GetByID busca um alerta completo pelo ID para carregamento sob demanda do contexto
+// sanitizado (GET /api/v1/alerts/{id}); não expõe segredos nem altera auditoria.
+func (uc *IngestAlertUseCase) GetByID(ctx context.Context, id string) (*domain.SecurityAlert, error) {
+	trimmed := strings.TrimSpace(id)
+	if trimmed == "" {
+		return nil, domain.ErrAlertNotFound
+	}
+	alert, err := uc.store.GetByID(ctx, trimmed)
+	if err != nil {
+		return nil, err
+	}
+	if alert == nil {
+		return nil, domain.ErrAlertNotFound
+	}
+	return alert, nil
+}
+
 func normalizeAlertLimit(limit int) int {
 	if limit <= 0 {
 		return 50
@@ -139,6 +156,7 @@ func (uc *IngestAlertUseCase) ExportAlerts(ctx context.Context, actor string, fi
 		return nil, ErrInvalidExportFormat
 	}
 	filter.Limit = normalizeAlertLimit(filter.Limit)
+	filter.IncludeContext = true
 	alerts, err := uc.Query(ctx, filter)
 	if err != nil {
 		return nil, err
@@ -207,6 +225,9 @@ func validateAlert(a *domain.SecurityAlert) error {
 		return ErrInvalidAlert
 	}
 	if a.Action != domain.DecisionBlock && a.Action != domain.DecisionReplace && a.Action != domain.DecisionAlertOnly {
+		return ErrInvalidAlert
+	}
+	if len(a.SanitizedContext) > domain.MaxAllowedContextBytes {
 		return ErrInvalidAlert
 	}
 	if a.Username == "" {

@@ -159,9 +159,10 @@ func TestTelegramClientRedactsTokenInErrors(t *testing.T) {
 }
 
 // TestTelegramNeverEmitsRawSecret garante que notificações ao Telegram permaneçam
-// estritamente mascaradas mesmo quando SecurityAlert carrega RawSecret (Constituição IV).
+// estritamente mascaradas mesmo quando SecurityAlert carrega RawSecret e SanitizedContext (Constituição IV).
 func TestTelegramNeverEmitsRawSecret(t *testing.T) {
 	const rawSecret = "sk-projSuperSecretValue9876543210"
+	const sanitizedCtx = "Prompt completo sigiloso com [CREDENCIAL_REMOVIDA] que nunca deve ir para o Telegram"
 	var mu sync.Mutex
 	var messages []string
 
@@ -188,20 +189,25 @@ func TestTelegramNeverEmitsRawSecret(t *testing.T) {
 	}
 	for i, act := range actions {
 		alert := domain.SecurityAlert{
-			ID:            "evt-tg-" + string(act),
-			Timestamp:     time.Date(2026, 12, 8, 9, i, 0, 0, time.UTC),
-			Username:      `CORP\joao`,
-			Hostname:      "WKS-01",
-			URL:           "https://api.openai.com/v1/chat",
-			PolicyVersion: "v2",
-			RuleIDs:       []string{"OPENAI_KEY"},
-			Action:        act,
-			MaskedSnippet: "sk-p*****************************",
-			RawSecret:     rawSecret,
+			ID:               "evt-tg-" + string(act),
+			Timestamp:        time.Date(2026, 12, 8, 9, i, 0, 0, time.UTC),
+			Username:         `CORP\joao`,
+			Hostname:         "WKS-01",
+			URL:              "https://api.openai.com/v1/chat",
+			PolicyVersion:    "v2",
+			RuleIDs:          []string{"OPENAI_KEY"},
+			Action:           act,
+			MaskedSnippet:    "sk-p*****************************",
+			RawSecret:        rawSecret,
+			SanitizedContext: sanitizedCtx,
+			ContextTruncated: true,
 		}
 		formatted := FormatAlert(alert)
 		if strings.Contains(formatted, rawSecret) {
 			t.Fatalf("FormatAlert(%s) leaked RawSecret: %q", act, formatted)
+		}
+		if strings.Contains(formatted, sanitizedCtx) || strings.Contains(formatted, "Prompt completo sigiloso") {
+			t.Fatalf("FormatAlert(%s) leaked SanitizedContext: %q", act, formatted)
 		}
 		if !strings.Contains(formatted, alert.MaskedSnippet) {
 			t.Fatalf("FormatAlert(%s) missing MaskedSnippet: %q", act, formatted)
@@ -219,6 +225,9 @@ func TestTelegramNeverEmitsRawSecret(t *testing.T) {
 	for _, msg := range messages {
 		if strings.Contains(msg, rawSecret) {
 			t.Fatalf("Telegram message leaked RawSecret: %q", msg)
+		}
+		if strings.Contains(msg, sanitizedCtx) || strings.Contains(msg, "Prompt completo sigiloso") {
+			t.Fatalf("Telegram message leaked SanitizedContext: %q", msg)
 		}
 	}
 }

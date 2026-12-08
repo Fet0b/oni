@@ -828,7 +828,8 @@ button:focus-visible {
   max-width: 540px;
 }
 
-.secret-reveal-box {
+.secret-reveal-box,
+.context-viewer-box {
   margin-top: 4px;
   padding: 12px;
   background: var(--surface-deep);
@@ -839,8 +840,17 @@ button:focus-visible {
   gap: 10px;
 }
 
+.context-viewer-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
 .secret-value-pre,
-.sim-replaced-pre {
+.sim-replaced-pre,
+.context-viewer-pre {
   margin: 0;
   padding: 10px;
   background: var(--surface-alt);
@@ -851,6 +861,12 @@ button:focus-visible {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   color: var(--text);
+}
+
+.context-viewer-pre {
+  word-break: break-word;
+  max-height: 260px;
+  overflow-y: auto;
 }
 
 .settings-fieldset {

@@ -287,3 +287,65 @@ func TestIngestAlertUseCaseIdempotencyAndValidation(t *testing.T) {
 		t.Fatalf("Query clamped limit = %d, want 500", store.filter.Limit)
 	}
 }
+
+func TestManagePolicyPreservesAndValidatesContextConfig(t *testing.T) {
+	disabled := false
+	initial, err := domain.NewPolicy("v1", domain.PolicyModeBlock, []string{"pastebin.com"}, nil, nil)
+	if err != nil {
+		t.Fatalf("NewPolicy: %v", err)
+	}
+	if err := initial.ConfigureContext(&disabled, 4096); err != nil {
+		t.Fatalf("ConfigureContext: %v", err)
+	}
+	repo := &memPolicyRepoSafe{policy: initial}
+	uc := NewManagePolicyUseCase(repo)
+
+	assertPreserved := func(step string, p *domain.Policy) {
+		t.Helper()
+		if p == nil || p.ContextCaptureEnabled() || p.EffectiveMaxContextBytes() != 4096 {
+			t.Fatalf("%s lost context config: enabled=%v max=%d", step, p.ContextCaptureEnabled(), p.EffectiveMaxContextBytes())
+		}
+	}
+
+	// ReplacePolicy valida MaxContextBytes e preserva quando válido.
+	bad := &domain.Policy{Version: "v2-bad", Mode: domain.PolicyModeBlock, MaxContextBytes: 65536}
+	if _, err := uc.ReplacePolicy(bad); !errors.Is(err, domain.ErrInvalidMaxContextBytes) {
+		t.Fatalf("ReplacePolicy invalid max = %v, want ErrInvalidMaxContextBytes", err)
+	}
+	good := &domain.Policy{
+		Version:         "v2",
+		Mode:            domain.PolicyModeBlock,
+		CaptureContext:  &disabled,
+		MaxContextBytes: 4096,
+	}
+	p, err := uc.ReplacePolicy(good)
+	if err != nil {
+		t.Fatalf("ReplacePolicy valid error: %v", err)
+	}
+	assertPreserved("ReplacePolicy", p)
+
+	if p, err = uc.SetMode(domain.PolicyModeAlertOnly); err != nil {
+		t.Fatalf("SetMode: %v", err)
+	}
+	assertPreserved("SetMode", p)
+
+	if p, err = uc.AddMonitoredDomain("api.openai.com"); err != nil {
+		t.Fatalf("AddMonitoredDomain: %v", err)
+	}
+	assertPreserved("AddMonitoredDomain", p)
+
+	if p, err = uc.RemoveMonitoredDomain("api.openai.com"); err != nil {
+		t.Fatalf("RemoveMonitoredDomain: %v", err)
+	}
+	assertPreserved("RemoveMonitoredDomain", p)
+
+	if p, err = uc.AddRule(domain.RegexRule{ID: "AWS", Pattern: `AKIA[0-9A-Z]{16}`, Action: domain.RuleActionBlock}); err != nil {
+		t.Fatalf("AddRule: %v", err)
+	}
+	assertPreserved("AddRule", p)
+
+	if p, err = uc.RemoveRule("AWS"); err != nil {
+		t.Fatalf("RemoveRule: %v", err)
+	}
+	assertPreserved("RemoveRule", p)
+}

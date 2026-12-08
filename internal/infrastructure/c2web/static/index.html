@@ -230,6 +230,7 @@
                     <th>Regras</th>
                     <th>Política</th>
                     <th>Trecho Mascarado</th>
+                    <th>Contexto</th>
                     <th>Detalhes</th>
                   </tr>
                 </thead>
@@ -281,6 +282,20 @@
                     <option value="block">block — Respeita a ação individual de cada regra</option>
                     <option value="alert_only">alert_only — Auditoria (suspende block; mantém replace ativa)</option>
                   </select>
+                </div>
+
+                <div class="field">
+                  <label class="inline-toggle" for="policy-capture-context">
+                    <input id="policy-capture-context" type="checkbox" checked>
+                    <span>Capturar contexto sanitizado do prompt nos alertas (<code>capture_context</code>)</span>
+                  </label>
+                  <p class="field-hint">Armazena apenas trechos textuais mascarados/substituídos (desative para registrar somente snippets de segredo).</p>
+                </div>
+
+                <div class="field">
+                  <label for="policy-max-context-bytes">Tamanho máximo do contexto em bytes (<code>max_context_bytes</code>, 256–32768)</label>
+                  <input id="policy-max-context-bytes" type="number" min="256" max="32768" step="256" value="8192">
+                  <p class="field-hint">Padrão 8192 bytes (8 KB); janela centralizada quando o segredo aparece após o corte inicial.</p>
                 </div>
               </div>
             </section>
@@ -432,6 +447,14 @@
           <button id="alert-modal-close" type="button" class="btn btn-ghost btn-sm">Fechar</button>
         </div>
         <dl id="alert-modal-body" class="detail-grid"></dl>
+        <div id="alert-context-section" class="context-viewer-box">
+          <div class="context-viewer-header">
+            <strong class="small">Contexto Sanitizado do Prompt</strong>
+            <span id="alert-context-truncated-badge" class="badge badge-warn hidden">Truncado no limite da política</span>
+          </div>
+          <p id="alert-context-status" class="field-hint"></p>
+          <pre id="alert-context-pre" class="context-viewer-pre hidden"></pre>
+        </div>
         <div id="alert-secret-section" class="secret-reveal-box"></div>
       </div>
     </div>

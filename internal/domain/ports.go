@@ -52,11 +52,12 @@ type AlertSink interface {
 
 // AlertFilter define parâmetros de consulta centralizada de incidentes no C2.
 type AlertFilter struct {
-	Limit    int
-	Hostname string
-	Username string
-	Action   DecisionAction
-	Since    *time.Time
+	Limit          int
+	Hostname       string
+	Username       string
+	Action         DecisionAction
+	Since          *time.Time
+	IncludeContext bool
 }
 
 // AlertStore persiste e consulta alertas centralizados no Plano de Controle.

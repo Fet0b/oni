@@ -64,6 +64,9 @@ func (uc *ManagePolicyUseCase) ReplacePolicy(p *domain.Policy) (*domain.Policy, 
 	if err != nil {
 		return nil, err
 	}
+	if err := validated.ConfigureContext(p.CaptureContext, p.MaxContextBytes); err != nil {
+		return nil, err
+	}
 	if err := uc.repo.Save(validated); err != nil {
 		return nil, err
 	}
@@ -88,6 +91,9 @@ func (uc *ManagePolicyUseCase) SetMode(mode domain.PolicyMode) (*domain.Policy, 
 		cloneRules(cur.RegexRules),
 	)
 	if err != nil {
+		return nil, err
+	}
+	if err := next.ConfigureContext(cur.CaptureContext, cur.MaxContextBytes); err != nil {
 		return nil, err
 	}
 	if err := uc.repo.Save(next); err != nil {
@@ -129,6 +135,9 @@ func (uc *ManagePolicyUseCase) AddMonitoredDomain(pattern string) (*domain.Polic
 	if err != nil {
 		return nil, err
 	}
+	if err := next.ConfigureContext(cur.CaptureContext, cur.MaxContextBytes); err != nil {
+		return nil, err
+	}
 	if err := uc.repo.Save(next); err != nil {
 		return nil, err
 	}
@@ -167,6 +176,9 @@ func (uc *ManagePolicyUseCase) RemoveMonitoredDomain(pattern string) (*domain.Po
 		cloneRules(cur.RegexRules),
 	)
 	if err != nil {
+		return nil, err
+	}
+	if err := next.ConfigureContext(cur.CaptureContext, cur.MaxContextBytes); err != nil {
 		return nil, err
 	}
 	if err := uc.repo.Save(next); err != nil {
@@ -210,6 +222,9 @@ func (uc *ManagePolicyUseCase) AddRule(rule domain.RegexRule) (*domain.Policy, e
 	if err != nil {
 		return nil, err
 	}
+	if err := next.ConfigureContext(cur.CaptureContext, cur.MaxContextBytes); err != nil {
+		return nil, err
+	}
 	if err := uc.repo.Save(next); err != nil {
 		return nil, err
 	}
@@ -248,6 +263,9 @@ func (uc *ManagePolicyUseCase) RemoveRule(ruleID string) (*domain.Policy, error)
 		rules,
 	)
 	if err != nil {
+		return nil, err
+	}
+	if err := next.ConfigureContext(cur.CaptureContext, cur.MaxContextBytes); err != nil {
 		return nil, err
 	}
 	if err := uc.repo.Save(next); err != nil {

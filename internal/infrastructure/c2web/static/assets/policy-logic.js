@@ -278,9 +278,13 @@ export function diffPolicies(active, draft) {
 
   const versionChanged = a.version !== d.version;
   const modeChanged = a.mode !== d.mode;
+  const captureChanged = a.capture_context !== d.capture_context;
+  const maxContextChanged = a.max_context_bytes !== d.max_context_bytes;
   const hasChanges =
     versionChanged ||
     modeChanged ||
+    captureChanged ||
+    maxContextChanged ||
     monitoredAdded.length > 0 ||
     monitoredRemoved.length > 0 ||
     bypassAdded.length > 0 ||
@@ -302,6 +306,16 @@ export function diffPolicies(active, draft) {
       to: d.mode,
       downgradeToAuditWarning: d.mode === "alert_only" && (modeChanged || a.mode !== "alert_only"),
     },
+    captureContextChange: {
+      changed: captureChanged,
+      from: a.capture_context,
+      to: d.capture_context,
+    },
+    maxContextBytesChange: {
+      changed: maxContextChanged,
+      from: a.max_context_bytes,
+      to: d.max_context_bytes,
+    },
     monitoredDomains: { added: monitoredAdded, removed: monitoredRemoved },
     bypassDomains: { added: bypassAdded, removed: bypassRemoved },
     regexRules: { added: rulesAdded, removed: rulesRemoved, modified: rulesModified },
@@ -309,19 +323,34 @@ export function diffPolicies(active, draft) {
   };
 }
 
+export const DEFAULT_MAX_CONTEXT_BYTES = 8192;
+export const MIN_ALLOWED_CONTEXT_BYTES = 256;
+export const MAX_ALLOWED_CONTEXT_BYTES = 32768;
+
 export function normalizePolicyShape(raw) {
   if (!raw || typeof raw !== "object") {
     return {
       version: "",
       mode: "block",
+      capture_context: true,
+      max_context_bytes: DEFAULT_MAX_CONTEXT_BYTES,
       monitored_domains: [],
       bypass_tls_domains: [],
       regex_rules: [],
     };
   }
+  let maxBytes = DEFAULT_MAX_CONTEXT_BYTES;
+  if (raw.max_context_bytes !== undefined && raw.max_context_bytes !== null && raw.max_context_bytes !== "") {
+    const parsedMax = Number(raw.max_context_bytes);
+    if (!Number.isNaN(parsedMax) && parsedMax !== 0) {
+      maxBytes = Math.trunc(parsedMax);
+    }
+  }
   return {
     version: String(raw.version || "").trim(),
     mode: raw.mode === "alert_only" ? "alert_only" : "block",
+    capture_context: raw.capture_context !== false,
+    max_context_bytes: maxBytes,
     monitored_domains: Array.isArray(raw.monitored_domains)
       ? raw.monitored_domains.map(normalizeDomainPattern).filter(Boolean)
       : [],
@@ -365,6 +394,21 @@ export function validatePolicyStructure(obj) {
   }
   if (!Array.isArray(obj.monitored_domains) || !Array.isArray(obj.bypass_tls_domains)) {
     return { ok: false, error: "'monitored_domains' e 'bypass_tls_domains' devem ser arrays de strings." };
+  }
+  if (obj.capture_context !== undefined && typeof obj.capture_context !== "boolean") {
+    return { ok: false, error: "Campo 'capture_context' deve ser booleano (true ou false)." };
+  }
+  if (obj.max_context_bytes !== undefined && obj.max_context_bytes !== null && obj.max_context_bytes !== "") {
+    const n = Number(obj.max_context_bytes);
+    if (
+      !Number.isInteger(n) ||
+      (n !== 0 && (n < MIN_ALLOWED_CONTEXT_BYTES || n > MAX_ALLOWED_CONTEXT_BYTES))
+    ) {
+      return {
+        ok: false,
+        error: `Campo 'max_context_bytes' deve ser um inteiro entre ${MIN_ALLOWED_CONTEXT_BYTES} e ${MAX_ALLOWED_CONTEXT_BYTES} bytes.`,
+      };
+    }
   }
   if (!Array.isArray(obj.regex_rules)) {
     return { ok: false, error: "'regex_rules' deve ser um array de regras." };

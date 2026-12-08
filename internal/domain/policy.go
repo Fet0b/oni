@@ -29,15 +29,30 @@ const (
 	DomainPassThrough
 )
 
+const (
+	// DefaultMaxContextBytes define o recorte padrão de 8 KB para contexto sanitizado.
+	DefaultMaxContextBytes = 8192
+	// MinAllowedContextBytes impede janelas curtas demais que ocultam o entorno do match.
+	MinAllowedContextBytes = 256
+	// MaxAllowedContextBytes impõe teto rígido de 32 KB por alerta para proteger RAM, bbolt e PostgreSQL.
+	MaxAllowedContextBytes = 32768
+)
+
 // Policy é o agregado raiz da configuração DLP ativa na estação e no C2.
 // Após criada via NewPolicy, é tratada como imutável para permitir leitura
 // concorrente segura por múltiplas goroutines do Data Plane.
 type Policy struct {
-	Version          string      `json:"version"`
-	Mode             PolicyMode  `json:"mode"`
-	MonitoredDomains []string    `json:"monitored_domains"`
-	BypassTLSDomains []string    `json:"bypass_tls_domains"`
-	RegexRules       []RegexRule `json:"regex_rules"`
+	Version          string     `json:"version"`
+	Mode             PolicyMode `json:"mode"`
+	MonitoredDomains []string   `json:"monitored_domains"`
+	BypassTLSDomains []string   `json:"bypass_tls_domains"`
+	// CaptureContext usa ponteiro *bool (e não bool) por retrocompatibilidade JSON:
+	// em Go, um campo ausente em políticas antigas deixaria `bool` = false; com `*bool`,
+	// `nil` significa "não especificado -> habilitado por padrão" (FR-004).
+	CaptureContext *bool `json:"capture_context,omitempty"`
+	// MaxContextBytes configura o tamanho da janela (0 significa usar DefaultMaxContextBytes).
+	MaxContextBytes int         `json:"max_context_bytes,omitempty"`
+	RegexRules      []RegexRule `json:"regex_rules"`
 }
 
 // NewPolicy valida todos os invariantes, normaliza domínios e pré-compila todas
@@ -74,6 +89,41 @@ func NewPolicy(version string, mode PolicyMode, monitored, bypass []string, rule
 		BypassTLSDomains: normBypass,
 		RegexRules:       compiledRules,
 	}, nil
+}
+
+// ConfigureContext valida e configura a captura de contexto mantendo a assinatura
+// clássica de 5 argumentos de NewPolicy totalmente retrocompatível.
+// Copia o ponteiro *bool defensivamente para que mutações externas no ponteiro
+// original não afetem a política ativa lida concorrentemente no Data Plane.
+func (p *Policy) ConfigureContext(capture *bool, maxBytes int) error {
+	if p == nil {
+		return nil
+	}
+	if maxBytes != 0 && (maxBytes < MinAllowedContextBytes || maxBytes > MaxAllowedContextBytes) {
+		return fmt.Errorf("%w: got %d", ErrInvalidMaxContextBytes, maxBytes)
+	}
+	if capture != nil {
+		v := *capture
+		p.CaptureContext = &v
+	} else {
+		p.CaptureContext = nil
+	}
+	p.MaxContextBytes = maxBytes
+	return nil
+}
+
+// ContextCaptureEnabled informa se a captura de contexto sanitizado está ativa.
+// Política com CaptureContext == nil preserva o comportamento padrão (true).
+func (p *Policy) ContextCaptureEnabled() bool {
+	return p != nil && (p.CaptureContext == nil || *p.CaptureContext)
+}
+
+// EffectiveMaxContextBytes retorna o tamanho máximo efetivo da janela em bytes.
+func (p *Policy) EffectiveMaxContextBytes() int {
+	if p == nil || p.MaxContextBytes <= 0 {
+		return DefaultMaxContextBytes
+	}
+	return p.MaxContextBytes
 }
 
 // DecideDomain determina se um host sofre bypass TLS, inspeção DLP ou passthrough.

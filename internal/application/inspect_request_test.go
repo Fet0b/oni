@@ -154,3 +154,44 @@ func TestInspectRequestUseCase(t *testing.T) {
 		})
 	}
 }
+
+func TestInspectRequestPropagatesSanitizedContext(t *testing.T) {
+	rules := []domain.RegexRule{
+		{ID: "AWS_KEY", Pattern: `AKIA[0-9A-Z]{16}`, Action: domain.RuleActionBlock},
+	}
+	pol, err := domain.NewPolicy("v1", domain.PolicyModeBlock, []string{"pastebin.com"}, nil, rules)
+	if err != nil {
+		t.Fatalf("NewPolicy: %v", err)
+	}
+	if err := pol.ConfigureContext(nil, 256); err != nil {
+		t.Fatalf("ConfigureContext: %v", err)
+	}
+
+	disp := &stubDispatcher{accept: true}
+	uc := NewInspectRequestUseCase(&stubPolicyRepo{policy: pol}, disp, stubIdentity{user: `CORP\ana`, host: "WKS-10"})
+
+	longPrefix := ""
+	for i := 0; i < 30; i++ {
+		longPrefix += "0123456789"
+	}
+	dec := uc.Execute(domain.InspectionRequest{
+		Host:        "pastebin.com",
+		Method:      "POST",
+		URL:         "https://pastebin.com/raw",
+		BodySample:  []byte(longPrefix + " AKIAIOSFODNN7EXAMPLE"),
+		BodyTextual: true,
+	})
+	if dec.Action != domain.DecisionBlock {
+		t.Fatalf("Action = %s, want block", dec.Action)
+	}
+	if len(disp.alerts) != 1 {
+		t.Fatalf("expected 1 alert, got %d", len(disp.alerts))
+	}
+	alert := disp.alerts[0]
+	if alert.SanitizedContext == "" || !alert.ContextTruncated {
+		t.Fatalf("expected populated truncated SanitizedContext, got (%q, truncated=%v)", alert.SanitizedContext, alert.ContextTruncated)
+	}
+	if alert.SanitizedContext != dec.SanitizedContext {
+		t.Fatalf("alert.SanitizedContext != dec.SanitizedContext")
+	}
+}

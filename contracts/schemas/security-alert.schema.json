@@ -69,6 +69,15 @@
     "raw_secret": {
       "type": "string",
       "description": "Segredo(s) original(is) em texto claro, separados por \\n, para revelação/exportação auditada no Control Plane (omitido em eventos legados)."
+    },
+    "sanitized_context": {
+      "type": "string",
+      "maxLength": 32768,
+      "description": "Contexto textual sanitizado do prompt/requisição (credenciais substituídas ou mascaradas)."
+    },
+    "context_truncated": {
+      "type": "boolean",
+      "description": "Indica se o contexto sanitizado sofreu truncamento para respeitar o limite da política."
     }
   }
 }

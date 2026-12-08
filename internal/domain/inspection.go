@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"sort"
 	"strings"
+	"unicode/utf8"
 )
 
 // MatchLocation indica em qual parte da requisição HTTP ocorreu a correspondência.
@@ -53,8 +54,11 @@ type InspectionRequest struct {
 	BodyTruncated bool
 	// BodyIsJSON indica que BodySample é JSON: o texto substituto é escapado como string JSON.
 	BodyIsJSON bool
-	Username   string
-	Hostname   string
+	// BodyTextual indica que BodySample contém texto UTF-8 válido (não binário),
+	// apto para captura segura de contexto sanitizado em caso de violação DLP.
+	BodyTextual bool
+	Username    string
+	Hostname    string
 }
 
 // InspectionDecision consolida o veredito final, as regras acionadas e a URL mascarada.
@@ -72,6 +76,12 @@ type InspectionDecision struct {
 	BodyModified bool
 	// ReplacedHeaders: cabeçalhos sanitizados (chave canônica -> todos os valores).
 	ReplacedHeaders map[string][]string
+	// SanitizedContext carrega um recorte textual do prompt já com todas as credenciais
+	// mascaradas ou substituídas, preenchido somente quando há violação e BodyTextual == true.
+	SanitizedContext string
+	// ContextTruncated indica que o corpo original excedeu EffectiveMaxContextBytes() ou
+	// já veio truncado pelo limite de inspeção do proxy.
+	ContextTruncated bool
 
 	// secrets: segredos únicos de toda a requisição, na ordem de aparição (URL, cabeçalhos, corpo).
 	secrets []string
@@ -106,8 +116,13 @@ func (p *Policy) Evaluate(req InspectionRequest) InspectionDecision {
 	}
 	sort.Strings(headerKeys)
 
-	var urlSecrets []string
-	var occs []occurrence
+	var (
+		urlSecrets     []string
+		occs           []occurrence
+		hasBodyMatch   bool
+		firstBodyStart int
+		firstBodyEnd   int
+	)
 	bodyText := string(req.BodySample)
 
 	// record converte os intervalos casados em RuleMatch + ocorrências ordenáveis.
@@ -121,6 +136,11 @@ func (p *Policy) Evaluate(req InspectionRequest) InspectionDecision {
 			s := text[ix[0]:ix[1]]
 			secrets = append(secrets, s)
 			occs = append(occs, occurrence{rank: rank, seq: seq, offset: ix[0], secret: s})
+			if loc == LocationBody && (!hasBodyMatch || ix[0] < firstBodyStart) {
+				hasBodyMatch = true
+				firstBodyStart = ix[0]
+				firstBodyEnd = ix[1]
+			}
 		}
 		if loc == LocationURL {
 			urlSecrets = append(urlSecrets, secrets...)
@@ -184,13 +204,13 @@ func (p *Policy) Evaluate(req InspectionRequest) InspectionDecision {
 	}
 
 	// Resolução de conflito: block > replace > alert_only.
-	firstReplaceID, firstAlertID := "", ""
+	firstBlockID, firstReplaceID, firstAlertID := "", "", ""
 	for _, m := range decision.MatchedRules {
 		switch m.EffectiveAction {
 		case RuleActionBlock:
-			decision.Action = DecisionBlock
-			decision.PrimaryRuleID = m.RuleID
-			return decision
+			if firstBlockID == "" {
+				firstBlockID = m.RuleID
+			}
 		case RuleActionReplace:
 			if firstReplaceID == "" {
 				firstReplaceID = m.RuleID
@@ -202,16 +222,169 @@ func (p *Policy) Evaluate(req InspectionRequest) InspectionDecision {
 		}
 	}
 
-	if firstReplaceID != "" {
+	switch {
+	case firstBlockID != "":
+		decision.Action = DecisionBlock
+		decision.PrimaryRuleID = firstBlockID
+	case firstReplaceID != "":
 		decision.Action = DecisionReplace
 		decision.PrimaryRuleID = firstReplaceID
 		p.applyReplacements(&decision, req, headerKeys)
-		return decision
+	default:
+		decision.Action = DecisionAlertOnly
+		decision.PrimaryRuleID = firstAlertID
 	}
 
-	decision.Action = DecisionAlertOnly
-	decision.PrimaryRuleID = firstAlertID
+	// Extração ocorre exclusivamente após confirmar violação DLP (match-only):
+	// tráfego permitido retorna antes sem nenhuma alocação adicional de contexto.
+	decision.SanitizedContext, decision.ContextTruncated = p.extractSanitizedContext(
+		bodyText,
+		req.BodyTextual,
+		req.BodyTruncated,
+		hasBodyMatch,
+		firstBodyStart,
+		firstBodyEnd,
+	)
 	return decision
+}
+
+// extractSanitizedContext recorta a janela configurável (padrão 8 KB, teto 32 KB) em
+// fronteiras UTF-8 válidas ANTES de executar as substituições/mascaramentos, mantendo
+// CPU e memória proporcionais ao recorte mesmo quando BodySample tem até 2 MB.
+func (p *Policy) extractSanitizedContext(
+	bodyText string,
+	bodyTextual bool,
+	bodyTruncated bool,
+	hasBodyMatch bool,
+	firstStart int,
+	firstEnd int,
+) (string, bool) {
+	if !p.ContextCaptureEnabled() || !bodyTextual || bodyText == "" {
+		return "", false
+	}
+
+	const (
+		leftEllipsis  = "... "
+		rightEllipsis = " ..."
+	)
+
+	maxBytes := p.EffectiveMaxContextBytes()
+	start, end := 0, len(bodyText)
+
+	if len(bodyText) > maxBytes {
+		if !hasBodyMatch || firstEnd <= maxBytes-len(rightEllipsis) {
+			end = maxBytes - len(rightEllipsis)
+		} else {
+			// Quando o primeiro segredo aparece após o recorte inicial, centralizamos
+			// a janela ao redor do ponto médio da ocorrência para preservar contexto antes e depois.
+			mid := firstStart + (firstEnd-firstStart)/2
+			budget := maxBytes - len(leftEllipsis) - len(rightEllipsis)
+			start = mid - budget/2
+			if start < 0 {
+				start = 0
+			}
+			end = start + budget
+			if end >= len(bodyText) {
+				end = len(bodyText)
+				leftBudget := maxBytes - len(leftEllipsis)
+				start = end - leftBudget
+				if start < 0 {
+					start = 0
+				}
+			}
+		}
+	} else if bodyTruncated && len(bodyText) > maxBytes-len(rightEllipsis) {
+		end = maxBytes - len(rightEllipsis)
+	}
+
+	// Em Go, strings são slices de bytes UTF-8; cortar índices arbitrários pode partir
+	// caracteres multibyte (acentos, emojis). Ajustamos início/fim para fronteiras de runa válidas.
+	start = alignUTF8StartForward(bodyText, start, end)
+	end = alignUTF8EndBackward(bodyText, start, end)
+
+	cutLeft := start > 0
+	cutRight := end < len(bodyText) || bodyTruncated
+
+	sanitized := p.sanitizeContextWindow(bodyText[start:end])
+
+	prefix := ""
+	if cutLeft {
+		prefix = leftEllipsis
+	}
+	suffix := ""
+	if cutRight {
+		suffix = rightEllipsis
+	}
+
+	// Caso uma regra replace possua texto substituto maior que a credencial original,
+	// garantimos o respeito estrito ao teto EffectiveMaxContextBytes sem quebrar UTF-8.
+	if len(prefix)+len(sanitized)+len(suffix) > maxBytes {
+		cutRight = true
+		suffix = rightEllipsis
+		avail := maxBytes - len(prefix) - len(suffix)
+		if avail < 0 {
+			avail = 0
+		}
+		sanitized = truncateUTF8ToMaxBytes(sanitized, avail)
+	}
+
+	return prefix + sanitized + suffix, cutLeft || cutRight
+}
+
+func (p *Policy) sanitizeContextWindow(window string) string {
+	out := window
+	for _, rule := range p.RegexRules {
+		eff := rule.Action
+		if p.Mode == PolicyModeAlertOnly && eff == RuleActionBlock {
+			eff = RuleActionAlertOnly
+		}
+		if eff == RuleActionReplace {
+			out = rule.ReplaceAllLiteral(out, rule.Replacement)
+		} else {
+			out = rule.ReplaceAllFunc(out, MaskSecret)
+		}
+	}
+	return out
+}
+
+func alignUTF8StartForward(s string, idx, limit int) int {
+	if idx <= 0 {
+		return 0
+	}
+	if idx > limit {
+		return limit
+	}
+	for idx < limit && !utf8.RuneStart(s[idx]) {
+		idx++
+	}
+	return idx
+}
+
+func alignUTF8EndBackward(s string, start, end int) int {
+	if end >= len(s) {
+		return len(s)
+	}
+	if end <= start {
+		return start
+	}
+	for end > start && !utf8.RuneStart(s[end]) {
+		end--
+	}
+	return end
+}
+
+func truncateUTF8ToMaxBytes(s string, maxBytes int) string {
+	if maxBytes <= 0 || s == "" {
+		return ""
+	}
+	if len(s) <= maxBytes {
+		return s
+	}
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut]
 }
 
 // applyReplacements gera URL/corpo/cabeçalhos sanitizados. A substituição é in-place:

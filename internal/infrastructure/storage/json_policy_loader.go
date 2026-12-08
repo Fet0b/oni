@@ -16,6 +16,8 @@ type policyDTO struct {
 	Mode             string     `json:"mode"`
 	MonitoredDomains []string   `json:"monitored_domains"`
 	BypassTLSDomains []string   `json:"bypass_tls_domains"`
+	CaptureContext   *bool      `json:"capture_context,omitempty"`
+	MaxContextBytes  int        `json:"max_context_bytes,omitempty"`
 	RegexRules       []regexDTO `json:"regex_rules"`
 }
 
@@ -52,11 +54,18 @@ func ParsePolicyJSON(data []byte) (*domain.Policy, error) {
 		})
 	}
 
-	return domain.NewPolicy(
+	pol, err := domain.NewPolicy(
 		dto.Version,
 		domain.PolicyMode(dto.Mode),
 		dto.MonitoredDomains,
 		dto.BypassTLSDomains,
 		rules,
 	)
+	if err != nil {
+		return nil, err
+	}
+	if err := pol.ConfigureContext(dto.CaptureContext, dto.MaxContextBytes); err != nil {
+		return nil, err
+	}
+	return pol, nil
 }

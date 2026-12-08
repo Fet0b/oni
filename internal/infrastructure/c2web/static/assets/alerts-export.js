@@ -48,8 +48,8 @@ export function sanitizeCSVCell(value) {
 }
 
 /**
- * Serializa os alertas para CSV seguro incluindo raw_secret (quando disponível)
- * e neutralizando formula injection via sanitizeCSVCell.
+ * Serializa os alertas para CSV seguro incluindo raw_secret, sanitized_context e
+ * context_truncated, neutralizando formula injection via sanitizeCSVCell.
  */
 export function alertsToCSV(alerts) {
   const headers = [
@@ -63,6 +63,8 @@ export function alertsToCSV(alerts) {
     "url",
     "masked_snippet",
     "raw_secret",
+    "sanitized_context",
+    "context_truncated",
   ];
   const lines = [headers.join(",")];
 
@@ -78,6 +80,8 @@ export function alertsToCSV(alerts) {
       sanitizeCSVCell(alert.url),
       sanitizeCSVCell(alert.masked_snippet),
       sanitizeCSVCell(alert.raw_secret || ""),
+      sanitizeCSVCell(alert.sanitized_context || ""),
+      sanitizeCSVCell(alert.context_truncated ? "true" : "false"),
     ];
     lines.push(row.join(","));
   }
@@ -86,12 +90,15 @@ export function alertsToCSV(alerts) {
 }
 
 /**
- * Serializa os alertas para JSON formatado preservando raw_secret quando presente.
+ * Serializa os alertas para JSON formatado preservando raw_secret, sanitized_context
+ * e context_truncated (com defaults seguros para eventos legados).
  */
 export function alertsToJSON(alerts) {
   const normalized = (alerts || []).map((alert) => ({
     ...alert,
     raw_secret: typeof alert.raw_secret === "string" ? alert.raw_secret : "",
+    sanitized_context: typeof alert.sanitized_context === "string" ? alert.sanitized_context : "",
+    context_truncated: Boolean(alert.context_truncated),
   }));
   return `${JSON.stringify(normalized, null, 2)}\n`;
 }

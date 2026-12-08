@@ -59,8 +59,8 @@
 | Ação / Decisão | Precedência | Efeito na Requisição | Efeito no Control Plane / Telemetria |
 |----------------|-------------|----------------------|----------------------------|
 | **`bypass_tls_domains`** | **1 (Máxima)** | Túnel TCP bruto sem terminar TLS (preserva certificado original e *pinning*) | Nenhum payload inspecionado |
-| **`block`** | **2** | Interrompe envio ao destino e responde **`HTTP 403 Forbidden`** (HTML tema Oni para navegadores; `text/plain` para CLI). Em modo global `alert_only`, é rebaixada para `alert_only` | Enfileira alerta mascarado + `raw_secret` (somente para revelação auditada no Control Plane); Telegram permanece mascarado |
-| **`replace`** | **3** | Substitui *in-place* todas as ocorrências casadas pelo texto `replacement` da regra (URL, texto, JSON com escape e `gzip` até `2 MB`), preservando ordem original e `Content-Length`. **Continua ativa mesmo em modo global `alert_only`** | Enfileira alerta `action: "replace"` com `masked_snippet` + `raw_secret` para resposta a incidentes no Control Plane |
+| **`block`** | **2** | Interrompe envio ao destino e responde **`HTTP 403 Forbidden`** (HTML tema Oni para navegadores; `text/plain` para CLI). Em modo global `alert_only`, é rebaixada para `alert_only` | Enfileira alerta mascarado + contexto sanitizado do prompt (até `max_context_bytes`, padrão `8 KB`, teto `32 KB` quando `capture_context` ativo e payload textual UTF-8) + `raw_secret` (somente para `/reveal` auditado no Control Plane); Telegram permanece estritamente mascarado |
+| **`replace`** | **3** | Substitui *in-place* todas as ocorrências casadas pelo texto `replacement` da regra (URL, texto, JSON com escape e `gzip` até `2 MB`), preservando ordem original e `Content-Length`. **Continua ativa mesmo em modo global `alert_only`** | Enfileira alerta `action: "replace"` com `masked_snippet`, contexto sanitizado usando `replacement` e `raw_secret` para resposta a incidentes no Control Plane |
 | **`alert_only`** | **4** | Restaura `r.Body` byte a byte (`io.MultiReader`) e encaminha íntegro ao destino | Enfileira alerta mascarado assíncrono (`202 Accepted`) |
 | **`allow` / `passthrough`** | **5** | Encaminha sem alteração (`monitored_domains` vazia = inspeciona tudo fora de bypass) | Sem evento gerado |
 
@@ -97,9 +97,12 @@ printf '{"prompt":"Token exemplo-secreto-gzip"}' | gzip | \
 # 6. Bypass TLS (certificado original do destino preservado)
 curl -v -x http://127.0.0.1:8080 https://update.microsoft.com
 
-# 7. Consulta mascarada e revelação auditada no Control Plane (Admin Token)
+# 7. Consulta mascarada, detalhe sob demanda (contexto sanitizado) e revelação auditada no Control Plane (Admin Token)
 curl -s -H "Authorization: Bearer soc-admin-token" \
   "http://127.0.0.1:9090/api/v1/alerts?action=block&limit=10"
+
+curl -s -H "Authorization: Bearer soc-admin-token" \
+  "http://127.0.0.1:9090/api/v1/alerts/<ALERT_ID>"
 
 curl -s -X POST -H "Authorization: Bearer soc-admin-token" \
   "http://127.0.0.1:9090/api/v1/alerts/<ALERT_ID>/reveal"
@@ -258,18 +261,18 @@ docker compose -f deployments/docker-compose.yml ps
 
 ### Console Web do Control Plane & Bot Telegram
 
-- **Console Web (`internal/infrastructure/c2web`)**: entregue embutido no binário (`//go:embed`) com CSP restritiva (`script-src 'self'`, `style-src 'self'`), sessão restrita à aba (`C2_ADMIN_TOKEN`), consulta de alertas mascarada por padrão com ação **Revelar / Copiar** sob demanda (`POST /api/v1/alerts/{id}/reveal`), exportação auditada (CSV anti-*formula injection* e JSON via `GET /api/v1/alerts/export`), editor de política com regras `replace` + simulador local, controle de concorrência via `ETag`, diff pré-publicação e modal de **Configurações** com alternância instantânea de tema (**Oni Purple Ops** / **Corporativo Clássico**) persistida localmente no navegador (`oni_cp_theme`).
-- **Logs de Auditoria (`audit_logs`)**: todas as ações administrativas sensíveis (`reveal_secret`, `export_alerts`, `publish_policy`) gravam registro imutável no PostgreSQL (migration `002_replace_cleartext_audit.sql`) com comportamento *fail-closed* para revelação e exportação de texto claro; credenciais capturadas e tokens Bearer jamais são gravados em logs técnicos ou enviados ao Telegram (mantido estritamente mascarado).
+- **Console Web (`internal/infrastructure/c2web`)**: entregue embutido no binário (`//go:embed`) com CSP restritiva (`script-src 'self'`, `style-src 'self'`), sessão restrita à aba (`C2_ADMIN_TOKEN`), listagem leve de alertas (`has_context`, `context_truncated`, sem `raw_secret` nem `sanitized_context`), carregamento sob demanda do contexto sanitizado via `GET /api/v1/alerts/{id}` (renderizado exclusivamente com `.textContent`), ação **Revelar / Copiar** auditada (`POST /api/v1/alerts/{id}/reveal`), exportação auditada (CSV anti-*formula injection* e JSON via `GET /api/v1/alerts/export` com `sanitized_context`), editor de política com controles `capture_context` (padrão `true`) e `max_context_bytes` (`256..32768`, padrão `8192`) + regras `replace` + simulador local, controle de concorrência via `ETag`, diff pré-publicação e modal de **Configurações** com alternância instantânea de tema (**Oni Purple Ops** / **Corporativo Clássico**) persistida localmente no navegador (`oni_cp_theme`).
+- **Logs de Auditoria (`audit_logs`) & Persistência**: todas as ações administrativas sensíveis (`reveal_secret`, `export_alerts`, `publish_policy`) gravam registro imutável no PostgreSQL (migrations `002_replace_cleartext_audit.sql` e `003_alert_prompt_context.sql`) com comportamento *fail-closed* para revelação e exportação; credenciais capturadas, contexto completo do prompt e tokens Bearer jamais são gravados em logs técnicos ou enviados ao Telegram (mantido estritamente mascarado).
 - **Comandos Telegram (`TELEGRAM_ALLOWED_CHAT_IDS`)**: `/status`, `/policy`, `/mode <block|alert_only>`, `/add_domain <dominio>`, `/remove_domain <dominio>`, `/add_rule <id> <block|alert_only> <regex>`, `/remove_rule <id>`.
 
 ---
 
 ## Contratos e Portões de Qualidade
 
-- [policy.schema.json](contracts/schemas/policy.schema.json) — Schema JSON Draft 2020-12 da política
+- [policy.schema.json](contracts/schemas/policy.schema.json) — Schema JSON Draft 2020-12 da política (`capture_context`, `max_context_bytes`)
 - [rule.schema.json](contracts/schemas/rule.schema.json) — Schema JSON Draft 2020-12 da regra RE2 (`block`, `replace`, `alert_only`)
-- [security-alert.schema.json](contracts/schemas/security-alert.schema.json) — Schema JSON Draft 2020-12 do evento de alerta (`masked_snippet` + `raw_secret` opcional)
-- [control-plane-api.yaml](specs/003-redaction-themes-cleartext/contracts/control-plane-api.yaml) — OpenAPI 3.0.3 da API REST do Control Plane (`replace`, `reveal`, `export`, `audit_logs`)
+- [security-alert.schema.json](contracts/schemas/security-alert.schema.json) — Schema JSON Draft 2020-12 do evento de alerta (`masked_snippet`, `raw_secret`, `sanitized_context` e `context_truncated` opcionais)
+- [control-plane-api.yaml](specs/004-alert-prompt-context/contracts/control-plane-api.yaml) — OpenAPI 3.0.3 da API REST do Control Plane (inclui `GET /api/v1/alerts/{id}`, `capture_context`/`max_context_bytes` e exportação completa)
 - [telegram-bot.md](specs/001-endpoint-dlp-swg/contracts/telegram-bot.md) — Formato de alertas e comandos SOC
 
 ```bash

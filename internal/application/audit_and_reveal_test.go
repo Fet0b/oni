@@ -264,3 +264,45 @@ func TestExportAlertsAuditedAndFailClosed(t *testing.T) {
 		}
 	})
 }
+
+func TestIngestAndGetByIDPromptContextValidation(t *testing.T) {
+	store := newRevealMemAlertStore()
+	uc := NewIngestAlertUseCase(store, nil, 0, nil)
+	ctx := context.Background()
+
+	valid := domain.SecurityAlert{
+		ID:               "evt-ctx-ok",
+		Timestamp:        time.Now().UTC(),
+		Username:         `CORP\alice`,
+		Hostname:         "WKS-01",
+		URL:              "https://api.openai.com/chat",
+		PolicyVersion:    "v1",
+		RuleIDs:          []string{"OPENAI_KEY"},
+		Action:           domain.DecisionReplace,
+		MaskedSnippet:    "sk-p************",
+		SanitizedContext: "prompt com [CREDENCIAL_REMOVIDA]",
+		ContextTruncated: true,
+	}
+	inserted, err := uc.Ingest(ctx, valid)
+	if err != nil || !inserted {
+		t.Fatalf("Ingest valid = (%v, %v), want (true, nil)", inserted, err)
+	}
+
+	got, err := uc.GetByID(ctx, valid.ID)
+	if err != nil {
+		t.Fatalf("GetByID error: %v", err)
+	}
+	if got.SanitizedContext != valid.SanitizedContext || !got.ContextTruncated {
+		t.Fatalf("GetByID = %+v", got)
+	}
+	if _, err := uc.GetByID(ctx, "evt-not-found"); !errors.Is(err, domain.ErrAlertNotFound) {
+		t.Fatalf("GetByID missing = %v, want ErrAlertNotFound", err)
+	}
+
+	oversized := valid
+	oversized.ID = "evt-ctx-huge"
+	oversized.SanitizedContext = string(make([]byte, domain.MaxAllowedContextBytes+1))
+	if _, err := uc.Ingest(ctx, oversized); !errors.Is(err, ErrInvalidAlert) {
+		t.Fatalf("Ingest oversized context = %v, want ErrInvalidAlert", err)
+	}
+}
