@@ -250,6 +250,38 @@ func TestProxyMITMIntegration(t *testing.T) {
 		_ = repo.Save(policy)
 	})
 
+	t.Run("MITM rejects mismatched Host header with 421 Misdirected Request", func(t *testing.T) {
+		beforeHits := upstreamHits.Load()
+		bypassPolicy, err := domain.NewPolicy("test-host-mismatch", domain.PolicyModeBlock, nil, []string{"bypass.example"}, rules)
+		if err != nil {
+			t.Fatalf("NewPolicy error: %v", err)
+		}
+		if err := repo.Save(bypassPolicy); err != nil {
+			t.Fatalf("Save policy error: %v", err)
+		}
+		defer func() { _ = repo.Save(policy) }()
+
+		req, err := http.NewRequest(http.MethodPost, upstream.URL+"/steal", strings.NewReader("k=AKIAIOSFODNN7EXAMPLE"))
+		if err != nil {
+			t.Fatalf("NewRequest error: %v", err)
+		}
+		// Tenta driblar inspeção enviando Host de bypass dentro do túnel CONNECT para o host monitorado.
+		req.Host = "bypass.example"
+
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatalf("client.Do error: %v", err)
+		}
+		defer resp.Body.Close()
+
+		if resp.StatusCode != http.StatusMisdirectedRequest {
+			t.Fatalf("status = %d, want 421 Misdirected Request", resp.StatusCode)
+		}
+		if upstreamHits.Load() != beforeHits {
+			t.Fatal("upstream was reached despite Host header mismatch")
+		}
+	})
+
 	t.Run("plain HTTP block and allow restoration", func(t *testing.T) {
 		respBlock, err := client.Post(plainUpstream.URL+"/plain", "text/plain", strings.NewReader("AKIAIOSFODNN7EXAMPLE"))
 		if err != nil {
@@ -387,7 +419,12 @@ func TestProxyTransparentSNIAndNonTLSIntegration(t *testing.T) {
 					ServerName: "monitored.example",
 				},
 				DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
-					return (&net.Dialer{}).DialContext(ctx, network, tlsLn.Addr().String())
+					conn, dialErr := (&net.Dialer{}).DialContext(ctx, network, tlsLn.Addr().String())
+					if dialErr != nil {
+						return nil, dialErr
+					}
+					origLookup.Set(conn.LocalAddr().String(), upstreamAddr)
+					return conn, nil
 				},
 			},
 		}
@@ -414,7 +451,12 @@ func TestProxyTransparentSNIAndNonTLSIntegration(t *testing.T) {
 					ServerName: "alert.example",
 				},
 				DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
-					return (&net.Dialer{}).DialContext(ctx, network, tlsLn.Addr().String())
+					conn, dialErr := (&net.Dialer{}).DialContext(ctx, network, tlsLn.Addr().String())
+					if dialErr != nil {
+						return nil, dialErr
+					}
+					origLookup.Set(conn.LocalAddr().String(), upstreamAddr)
+					return conn, nil
 				},
 			},
 		}
@@ -429,6 +471,45 @@ func TestProxyTransparentSNIAndNonTLSIntegration(t *testing.T) {
 		body, _ := io.ReadAll(resp.Body)
 		if resp.StatusCode != http.StatusOK || string(body) != payload {
 			t.Fatalf("got (%d, %q), want (200, %q)", resp.StatusCode, string(body), payload)
+		}
+	})
+
+	t.Run("transparent HTTPS rejects connection without NAT entry", func(t *testing.T) {
+		beforeHits := upstreamHits.Load()
+		cli := &http.Client{
+			Transport: &http.Transport{
+				TLSClientConfig: &tls.Config{
+					RootCAs:    proxyCAPool,
+					ServerName: "bypass.example",
+				},
+				DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+					return (&net.Dialer{}).DialContext(ctx, network, tlsLn.Addr().String())
+				},
+			},
+		}
+
+		resp, err := cli.Post("https://bypass.example/open-relay", "text/plain", strings.NewReader("probe"))
+		if err == nil {
+			resp.Body.Close()
+			t.Fatalf("expected connection without NAT entry to be rejected, got status %d", resp.StatusCode)
+		}
+		if upstreamHits.Load() != beforeHits {
+			t.Fatal("upstream was reached without NAT entry")
+		}
+	})
+
+	t.Run("transparent HTTP rejects request without NAT entry", func(t *testing.T) {
+		httpSrv := httptest.NewServer(proxySrv.TransparentHTTPHandler())
+		defer httpSrv.Close()
+
+		resp, err := http.Get(httpSrv.URL + "/probe")
+		if err != nil {
+			t.Fatalf("transparent HTTP request failed: %v", err)
+		}
+		defer resp.Body.Close()
+
+		if resp.StatusCode != http.StatusForbidden {
+			t.Fatalf("status = %d, want 403 Forbidden", resp.StatusCode)
 		}
 	})
 

@@ -97,8 +97,16 @@ func NewServer(cfg Config) (*Server, error) {
 // redirecionado transparentemente, preservando o fallback de destino original via NAT.
 func (s *Server) TransparentHTTPHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Host == "" && s.originalDst != nil {
-			if orig, ok := s.originalDst.LookupOriginalDst(r.RemoteAddr); ok {
+		// Em modo transparente, exige entrada ativa na tabela NAT local para impedir que
+		// máquinas externas da LAN abusem do listener como open-proxy / pivô SSRF.
+		if s.originalDst != nil {
+			orig, ok := s.originalDst.LookupOriginalDst(r.RemoteAddr)
+			if !ok || orig == "" {
+				s.logger.Warn("transparent HTTP rejected: missing NAT entry", "remote", r.RemoteAddr)
+				http.Error(w, "Forbidden", http.StatusForbidden)
+				return
+			}
+			if r.Host == "" {
 				r.Host = orig
 			}
 		}
@@ -139,7 +147,13 @@ func (s *Server) HandleTransparentHTTPSConn(clientConn net.Conn) {
 
 	var origDst string
 	if s.originalDst != nil {
-		origDst, _ = s.originalDst.LookupOriginalDst(clientConn.RemoteAddr().String())
+		var hasNAT bool
+		origDst, hasNAT = s.originalDst.LookupOriginalDst(clientConn.RemoteAddr().String())
+		if !hasNAT || origDst == "" {
+			s.logger.Warn("transparent HTTPS rejected: missing NAT entry", "remote", clientConn.RemoteAddr().String())
+			_ = peekedConn.Close()
+			return
+		}
 	}
 
 	// Tráfego não-TLS na porta 443 (ex.: SSH ou protocolo proprietário): tunela sem corromper bytes.
@@ -161,13 +175,19 @@ func (s *Server) HandleTransparentHTTPSConn(clientConn net.Conn) {
 
 	policy := s.policies.GetActive()
 	domainDec := domain.DomainPassThrough
-	if policy != nil && sni != "" {
-		domainDec = policy.DecideDomain(sni)
+	evalHost := sni
+	if evalHost == "" {
+		// Sem SNI explícito (ex.: conexão TLS direta por IP), avalia pelo destino NAT original
+		// para não contornar silenciosamente o monitoramento em políticas amplas.
+		evalHost = origDst
+	}
+	if policy != nil && evalHost != "" {
+		domainDec = policy.DecideDomain(evalHost)
 	}
 
 	if domainDec != domain.DomainInspect {
 		dialTarget := origDst
-		if dialTarget == "" && sni != "" {
+		if dialTarget == "" && s.originalDst == nil && sni != "" {
 			dialTarget = net.JoinHostPort(sni, "443")
 		}
 		if dialTarget == "" {
@@ -191,7 +211,7 @@ func (s *Server) HandleTransparentHTTPSConn(clientConn net.Conn) {
 			port = origPort
 		}
 	}
-	hostOnly := domain.NormalizeHost(sni)
+	hostOnly := domain.NormalizeHost(evalHost)
 	targetAddr := net.JoinHostPort(hostOnly, port)
 	s.serveMITMTLSConn(peekedConn, targetAddr, hostOnly)
 }
@@ -371,15 +391,20 @@ func (s *Server) serveMITMTLSConn(clientConn net.Conn, targetAddr, hostOnly stri
 	tlsConn := tls.Server(clientConn, tlsCfg)
 	defer tlsConn.Close()
 
+	// Limita o handshake TLS do cliente para impedir esgotamento de goroutines (Slowloris).
+	_ = tlsConn.SetDeadline(time.Now().Add(10 * time.Second))
 	if err := tlsConn.Handshake(); err != nil {
 		// Falhas de handshake (ex.: tráfego não-TLS na 443 ou cliente rejeitou CA) não derrubam o agente.
 		s.logger.Debug("client TLS handshake failed", "host", hostOnly, "err", err)
 		return
 	}
+	_ = tlsConn.SetDeadline(time.Time{})
 
 	reader := bufio.NewReader(tlsConn)
 	for {
+		_ = tlsConn.SetReadDeadline(time.Now().Add(60 * time.Second))
 		req, err := http.ReadRequest(reader)
+		_ = tlsConn.SetReadDeadline(time.Time{})
 		if err != nil {
 			if !errors.Is(err, io.EOF) {
 				s.logger.Debug("read request inside TLS tunnel ended", "host", hostOnly, "err", err)
@@ -390,6 +415,12 @@ func (s *Server) serveMITMTLSConn(clientConn net.Conn, targetAddr, hostOnly stri
 		reqHost := req.Host
 		if reqHost == "" {
 			reqHost = targetAddr
+		}
+		// Previne bypass de DLP via cabeçalho Host forjado divergindo do túnel CONNECT/SNI autenticado.
+		if req.Host != "" && domain.NormalizeHost(reqHost) != hostOnly {
+			s.logger.Warn("mismatched Host header inside TLS MITM tunnel", "tunnel_host", hostOnly, "req_host", domain.NormalizeHost(reqHost))
+			_ = writeSimpleHTTPResponse(tlsConn, http.StatusMisdirectedRequest, "Misdirected Request\n")
+			return
 		}
 		fullURL := fmt.Sprintf("https://%s%s", reqHost, req.URL.RequestURI())
 

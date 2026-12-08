@@ -107,7 +107,12 @@ func (h *handler) handlePutPolicy(w http.ResponseWriter, r *http.Request) {
 
 	updated, err := h.managePolicy.ReplacePolicy(parsed)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
+		if isDomainPolicyError(err) {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		h.logger.Error("failed saving policy", "err", err)
+		writeError(w, http.StatusInternalServerError, "failed persisting policy")
 		return
 	}
 
@@ -186,4 +191,14 @@ func matchesETag(headerVal, etag string) bool {
 		}
 	}
 	return false
+}
+
+func isDomainPolicyError(err error) bool {
+	return errors.Is(err, domain.ErrEmptyPolicyVersion) ||
+		errors.Is(err, domain.ErrInvalidPolicyMode) ||
+		errors.Is(err, domain.ErrEmptyRuleID) ||
+		errors.Is(err, domain.ErrDuplicateRuleID) ||
+		errors.Is(err, domain.ErrEmptyRulePattern) ||
+		errors.Is(err, domain.ErrInvalidRuleRegex) ||
+		errors.Is(err, domain.ErrInvalidRuleAction)
 }

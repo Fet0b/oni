@@ -133,3 +133,23 @@ func TestTelegramBotPollerAllowlistAndCommands(t *testing.T) {
 		t.Fatalf("unexpected /remove_rule reply: %q", reply)
 	}
 }
+
+func TestTelegramClientRedactsTokenInErrors(t *testing.T) {
+	const secretToken = "999999999:SUPER_SECRET_BOT_TOKEN_1234567890"
+	client := NewClient(secretToken, []int64{1001}, "http://127.0.0.1:1")
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+
+	if err := client.SendText(ctx, 1001, "test"); err == nil {
+		t.Fatal("expected error from unreachable SendText endpoint")
+	} else if strings.Contains(err.Error(), secretToken) {
+		t.Fatalf("SendText leaked bot token in error: %v", err)
+	}
+
+	if _, err := client.GetUpdates(ctx, 0, 1); err == nil {
+		t.Fatal("expected error from unreachable GetUpdates endpoint")
+	} else if strings.Contains(err.Error(), secretToken) {
+		t.Fatalf("GetUpdates leaked bot token in error: %v", err)
+	}
+}

@@ -273,3 +273,25 @@ func TestBuildC2HandlersModes(t *testing.T) {
 		}
 	})
 }
+
+func TestValidateAuthTokens(t *testing.T) {
+	tests := []struct {
+		name       string
+		agentToken string
+		adminToken string
+		wantErr    bool
+	}{
+		{name: "distinct tokens pass", agentToken: "agent-tok", adminToken: "admin-tok", wantErr: false},
+		{name: "empty agent token rejected", agentToken: "", adminToken: "admin-tok", wantErr: true},
+		{name: "empty admin token rejected", agentToken: "agent-tok", adminToken: "   ", wantErr: true},
+		{name: "identical tokens rejected", agentToken: "same-token", adminToken: "same-token", wantErr: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			err := validateAuthTokens(tc.agentToken, tc.adminToken)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("validateAuthTokens() err = %v, wantErr = %v", err, tc.wantErr)
+			}
+		})
+	}
+}
