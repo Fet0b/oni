@@ -222,6 +222,32 @@ docker compose -f deployments/docker-compose.yml ps
 | `--transparent` | `false` | Ativa interceptação transparente portas `80`/`443` via WinDivert |
 | `--transparent-http-listen` | `0.0.0.0:18080` | Listener transparente HTTP local (porta 80) |
 | `--transparent-https-listen` | `0.0.0.0:18443` | Listener transparente HTTPS/SNI local (porta 443) |
+| `--service-name` | `OniDLPAgent` | Nome do Serviço do Windows registrado no SCM |
+| `--log-file` | `""` *(stdout)* | Arquivo opcional de log estruturado (recomendado como Serviço do Windows) |
+
+### Serviço do Windows (`OniDLPAgent`), Identidade AD e Provisionamento
+
+- **Ciclo de Vida SCM (`internal/infrastructure/winsvc`)**: no startup, `svc.IsWindowsService()` detecta automaticamente se o processo foi iniciado pelo *Service Control Manager* (rodando como `LocalSystem`) ou em terminal interativo. Comandos `Stop`/`Shutdown` cancelam o `context.Context` e acionam o fechamento prioritário do WinDivert (**Fail-Open**).
+- **Identidade Corporativa (`internal/infrastructure/identity`)**: em Windows (`//go:build windows`), o `SystemResolver` consulta a sessão interativa ativa via `kernel32.dll` (`WTSGetActiveConsoleSessionId`) + `wtsapi32.dll` (`WTSQuerySessionInformationW` + `WTSFreeMemory`) com cache curto (`5s`, `sync.RWMutex`), reportando `DOMÍNIO\usuário` nos alertas em vez de `NT AUTHORITY\SYSTEM` (com fallback automático para `SYSTEM` sem sessão ativa).
+- **Provisionamento Seguro (`scripts/windows/`)**:
+  - `install.ps1`: instala a Root CA de forma idempotente em `Cert:\LocalMachine\Root`, copia binários/WinDivert para `C:\Program Files\Oni` e dados/certificados para `C:\ProgramData\Oni` com ACLs restritas (`SYSTEM` + `Administrators`), grava `C2_AGENT_TOKEN` exclusivamente na chave protegida `Environment` do serviço no Registro (nunca em `binPath`), aplica SDDL que impede parada por usuários padrão e configura reinício automático em falhas.
+  - `uninstall.ps1`: executa parada graciosa (Fail-Open), remove o serviço do SCM e limpa binários/dados (com `-RemoveRootCA` opcional).
+
+```powershell
+# Instalação como Administrador no Windows (modo transparente + C2)
+.\scripts\windows\install.ps1 `
+  -BinaryPath .\bin\oni-agent.exe `
+  -CACertPath .\certs\ca.crt `
+  -CAKeyPath .\certs\ca.key `
+  -PolicyPath .\configs\policy.example.json `
+  -WinDivertDir .\bin `
+  -C2Url "https://c2.corp.local" `
+  -C2Token "<C2_AGENT_TOKEN>"
+
+# Verificar estado e remoção limpa
+Get-Service OniDLPAgent
+.\scripts\windows\uninstall.ps1 -RemoveRootCA
+```
 
 ### Flags de `oni-c2`
 

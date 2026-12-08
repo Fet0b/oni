@@ -1,6 +1,6 @@
 // Package main é a camada de interface/bootstrap (cmd/agent) responsável por
 // carregar configurações, realizar injeção de dependências entre as camadas DDD
-// e gerenciar o ciclo de vida gracioso do processo.
+// e gerenciar o ciclo de vida gracioso do processo (interativo ou Windows Service).
 package main
 
 import (
@@ -8,15 +8,15 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
 	"os"
-	"os/signal"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/Fet0b/oni/internal/application"
@@ -27,7 +27,27 @@ import (
 	"github.com/Fet0b/oni/internal/infrastructure/storage"
 	"github.com/Fet0b/oni/internal/infrastructure/telemetry"
 	"github.com/Fet0b/oni/internal/infrastructure/windivert"
+	"github.com/Fet0b/oni/internal/infrastructure/winsvc"
 )
+
+type agentConfig struct {
+	listenAddr             string
+	policyPath             string
+	caCertPath             string
+	caKeyPath              string
+	maxBodyBytes           int64
+	genCA                  bool
+	stateDBPath            string
+	c2URL                  string
+	c2Token                string
+	syncInterval           time.Duration
+	maxPendingAlerts       int
+	transparent            bool
+	transparentHTTPListen  string
+	transparentHTTPSListen string
+	serviceName            string
+	logFile                string
+}
 
 // slogAlertDispatcher implementa domain.AlertDispatcher no modo standalone (sem C2)
 // usando um buffered channel não-bloqueante para registrar alertas mascarados em background.
@@ -102,12 +122,52 @@ func main() {
 	transparent := flag.Bool("transparent", false, "Ativa interceptação transparente portas 80/443 via WinDivert (Windows, requer Admin)")
 	transparentHTTPListen := flag.String("transparent-http-listen", "0.0.0.0:18080", "Endereço local de escuta transparente HTTP (porta 80)")
 	transparentHTTPSListen := flag.String("transparent-https-listen", "0.0.0.0:18443", "Endereço local de escuta transparente HTTPS/SNI (porta 443)")
+
+	serviceName := flag.String("service-name", winsvc.DefaultServiceName, "Nome do Serviço do Windows registrado no SCM")
+	logFile := flag.String("log-file", "", "Caminho opcional do arquivo de log estruturado (recomendado em Windows Service)")
 	flag.Parse()
 
-	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	cfg := agentConfig{
+		listenAddr:             *listenAddr,
+		policyPath:             *policyPath,
+		caCertPath:             *caCertPath,
+		caKeyPath:              *caKeyPath,
+		maxBodyBytes:           *maxBodyBytes,
+		genCA:                  *genCA,
+		stateDBPath:            *stateDBPath,
+		c2URL:                  *c2URL,
+		c2Token:                *c2Token,
+		syncInterval:           *syncInterval,
+		maxPendingAlerts:       *maxPendingAlerts,
+		transparent:            *transparent,
+		transparentHTTPListen:  *transparentHTTPListen,
+		transparentHTTPSListen: *transparentHTTPSListen,
+		serviceName:            *serviceName,
+		logFile:                *logFile,
+	}
 
-	c2Enabled := strings.TrimSpace(*c2URL) != ""
-	resolvedStateDB := strings.TrimSpace(*stateDBPath)
+	logWriter, closeLog, err := openLogWriter(cfg.logFile)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "failed opening log file %q: %v\n", cfg.logFile, err)
+		os.Exit(1)
+	}
+	defer func() {
+		_ = closeLog()
+	}()
+
+	logger := slog.New(slog.NewTextHandler(logWriter, &slog.HandlerOptions{Level: slog.LevelInfo}))
+
+	if err := winsvc.Run(cfg.serviceName, logger, func(ctx context.Context) error {
+		return runAgent(ctx, cfg, logger)
+	}); err != nil {
+		logger.Error("oni-agent terminated with error", "err", err)
+		os.Exit(1)
+	}
+}
+
+func runAgent(ctx context.Context, cfg agentConfig, logger *slog.Logger) error {
+	c2Enabled := strings.TrimSpace(cfg.c2URL) != ""
+	resolvedStateDB := strings.TrimSpace(cfg.stateDBPath)
 	if c2Enabled && resolvedStateDB == "" {
 		resolvedStateDB = "data/agent-state.db"
 	}
@@ -115,10 +175,9 @@ func main() {
 	var bboltStore *storage.BBoltStore
 	if resolvedStateDB != "" {
 		var err error
-		bboltStore, err = storage.OpenBBoltStore(resolvedStateDB, *maxPendingAlerts)
+		bboltStore, err = storage.OpenBBoltStore(resolvedStateDB, cfg.maxPendingAlerts)
 		if err != nil {
-			logger.Error("failed opening bbolt state db", "path", resolvedStateDB, "err", err)
-			os.Exit(1)
+			return fmt.Errorf("open bbolt state db %q: %w", resolvedStateDB, err)
 		}
 		defer func() {
 			if closeErr := bboltStore.Close(); closeErr != nil {
@@ -140,36 +199,43 @@ func main() {
 	}
 	if initialPolicy == nil {
 		var err error
-		initialPolicy, err = storage.LoadPolicyFromFile(*policyPath)
+		initialPolicy, err = storage.LoadPolicyFromFile(cfg.policyPath)
 		if err != nil {
-			logger.Error("failed loading bootstrap policy", "path", *policyPath, "err", err)
-			os.Exit(1)
+			return fmt.Errorf("load bootstrap policy %q: %w", cfg.policyPath, err)
 		}
 	}
 
-	if *genCA {
-		if _, err := os.Stat(*caCertPath); errors.Is(err, os.ErrNotExist) {
+	if cfg.genCA {
+		if _, err := os.Stat(cfg.caCertPath); errors.Is(err, os.ErrNotExist) {
 			certPEM, keyPEM, genErr := proxy.GenerateSelfSignedCA("Oni Corporate Root CA (Dev)")
 			if genErr != nil {
-				logger.Error("failed generating dev CA", "err", genErr)
-				os.Exit(1)
+				return fmt.Errorf("generate dev CA: %w", genErr)
 			}
-			if writeErr := proxy.WriteCAFiles(*caCertPath, *caKeyPath, certPEM, keyPEM); writeErr != nil {
-				logger.Error("failed writing dev CA files", "err", writeErr)
-				os.Exit(1)
+			if writeErr := proxy.WriteCAFiles(cfg.caCertPath, cfg.caKeyPath, certPEM, keyPEM); writeErr != nil {
+				return fmt.Errorf("write dev CA files: %w", writeErr)
 			}
-			logger.Info("generated development Root CA", "cert", *caCertPath, "key", *caKeyPath)
+			logger.Info("generated development Root CA", "cert", cfg.caCertPath, "key", cfg.caKeyPath)
 		}
 	}
 
-	ca, err := proxy.LoadCertAuthority(*caCertPath, *caKeyPath)
+	ca, err := proxy.LoadCertAuthority(cfg.caCertPath, cfg.caKeyPath)
 	if err != nil {
-		logger.Error("failed loading Root CA (use --gen-ca for dev or provide valid PEM files)", "err", err)
-		os.Exit(1)
+		return fmt.Errorf("load Root CA (use --gen-ca for dev or provide valid PEM files): %w", err)
 	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
+	runCtx, cancelRun := context.WithCancel(ctx)
+	defer cancelRun()
+
+	var errMu sync.Mutex
+	var runErr error
+	recordFailure := func(cause error) {
+		errMu.Lock()
+		if runErr == nil {
+			runErr = cause
+		}
+		errMu.Unlock()
+		cancelRun()
+	}
 
 	policyRepo := cache.NewMemoryPolicyRepository(initialPolicy)
 
@@ -177,12 +243,12 @@ func main() {
 	var dispatcher domain.AlertDispatcher
 
 	if c2Enabled {
-		c2Client := telemetry.NewC2Client(*c2URL, *c2Token, 10*time.Second)
+		c2Client := telemetry.NewC2Client(cfg.c2URL, cfg.c2Token, 10*time.Second)
 		syncUC := application.NewSyncPolicyUseCase(c2Client, policyRepo, bboltStore, logger)
 		bgWG.Add(1)
 		go func() {
 			defer bgWG.Done()
-			syncUC.Run(ctx, *syncInterval)
+			syncUC.Run(runCtx, cfg.syncInterval)
 		}()
 
 		asyncDisp := telemetry.NewAsyncDispatcher(telemetry.DispatcherConfig{
@@ -194,33 +260,31 @@ func main() {
 		bgWG.Add(1)
 		go func() {
 			defer bgWG.Done()
-			asyncDisp.Run(ctx)
+			asyncDisp.Run(runCtx)
 		}()
-		logger.Info("C2 synchronization and bbolt store-and-forward enabled", "c2_url", *c2URL, "state_db", resolvedStateDB)
+		logger.Info("C2 synchronization and bbolt store-and-forward enabled", "c2_url", cfg.c2URL, "state_db", resolvedStateDB)
 	} else {
 		slogDisp := newSlogAlertDispatcher(256, logger)
 		dispatcher = slogDisp
 		bgWG.Add(1)
 		go func() {
 			defer bgWG.Done()
-			slogDisp.Run(ctx)
+			slogDisp.Run(runCtx)
 		}()
 	}
 
 	var natTable *windivert.NATTable
 	var redirector *windivert.Redirector
 	var transparentHTTPPort, transparentHTTPSPort uint16
-	if *transparent {
+	if cfg.transparent {
 		var portErr error
-		transparentHTTPPort, portErr = parseListenPort(*transparentHTTPListen)
+		transparentHTTPPort, portErr = parseListenPort(cfg.transparentHTTPListen)
 		if portErr != nil {
-			logger.Error("invalid --transparent-http-listen", "addr", *transparentHTTPListen, "err", portErr)
-			os.Exit(1)
+			return fmt.Errorf("invalid --transparent-http-listen %q: %w", cfg.transparentHTTPListen, portErr)
 		}
-		transparentHTTPSPort, portErr = parseListenPort(*transparentHTTPSListen)
+		transparentHTTPSPort, portErr = parseListenPort(cfg.transparentHTTPSListen)
 		if portErr != nil {
-			logger.Error("invalid --transparent-https-listen", "addr", *transparentHTTPSListen, "err", portErr)
-			os.Exit(1)
+			return fmt.Errorf("invalid --transparent-https-listen %q: %w", cfg.transparentHTTPSListen, portErr)
 		}
 		natTable = windivert.NewNATTable()
 		var redirErr error
@@ -231,8 +295,7 @@ func main() {
 			Logger:         logger,
 		})
 		if redirErr != nil {
-			logger.Error("failed initializing transparent WinDivert redirector", "err", redirErr)
-			os.Exit(1)
+			return fmt.Errorf("initialize transparent WinDivert redirector: %w", redirErr)
 		}
 	}
 
@@ -243,7 +306,7 @@ func main() {
 		CA:              ca,
 		Policies:        policyRepo,
 		Inspector:       inspectUC,
-		MaxInspectBytes: *maxBodyBytes,
+		MaxInspectBytes: cfg.maxBodyBytes,
 		Logger:          logger,
 	}
 	if natTable != nil {
@@ -252,42 +315,40 @@ func main() {
 
 	proxyHandler, err := proxy.NewServer(proxyCfg)
 	if err != nil {
-		logger.Error("failed initializing proxy server", "err", err)
-		os.Exit(1)
+		return fmt.Errorf("initialize proxy server: %w", err)
 	}
 
 	var explicitSrv *http.Server
 	var transparentHTTPSrv *http.Server
 	var transparentTLSListener net.Listener
 
-	if *transparent {
+	if cfg.transparent {
 		var listenErr error
-		transparentTLSListener, listenErr = net.Listen("tcp", *transparentHTTPSListen)
+		transparentTLSListener, listenErr = net.Listen("tcp", cfg.transparentHTTPSListen)
 		if listenErr != nil {
-			logger.Error("failed binding transparent HTTPS listener", "addr", *transparentHTTPSListen, "err", listenErr)
-			os.Exit(1)
+			return fmt.Errorf("bind transparent HTTPS listener %q: %w", cfg.transparentHTTPSListen, listenErr)
 		}
 
 		transparentHTTPSrv = &http.Server{
-			Addr:              *transparentHTTPListen,
+			Addr:              cfg.transparentHTTPListen,
 			Handler:           proxyHandler.TransparentHTTPHandler(),
 			ReadHeaderTimeout: 15 * time.Second,
 		}
 		go func() {
-			logger.Info("oni-agent transparent HTTP listener active", "addr", *transparentHTTPListen)
+			logger.Info("oni-agent transparent HTTP listener active", "addr", cfg.transparentHTTPListen)
 			if err := transparentHTTPSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 				logger.Error("transparent HTTP server stopped unexpectedly", "err", err)
-				stop()
+				recordFailure(fmt.Errorf("transparent HTTP server: %w", err))
 			}
 		}()
 
 		bgWG.Add(1)
 		go func() {
 			defer bgWG.Done()
-			logger.Info("oni-agent transparent HTTPS/SNI listener active", "addr", *transparentHTTPSListen)
-			if err := proxyHandler.ServeTransparentHTTPS(ctx, transparentTLSListener); err != nil {
+			logger.Info("oni-agent transparent HTTPS/SNI listener active", "addr", cfg.transparentHTTPSListen)
+			if err := proxyHandler.ServeTransparentHTTPS(runCtx, transparentTLSListener); err != nil {
 				logger.Error("transparent HTTPS server stopped unexpectedly", "err", err)
-				stop()
+				recordFailure(fmt.Errorf("transparent HTTPS server: %w", err))
 			}
 		}()
 
@@ -295,27 +356,27 @@ func main() {
 		go func() {
 			defer bgWG.Done()
 			logger.Info("starting WinDivert transparent redirector (ports 80/443)", "pid", os.Getpid())
-			if err := redirector.Start(ctx); err != nil {
+			if err := redirector.Start(runCtx); err != nil {
 				logger.Error("windivert redirector failed", "err", err)
-				stop()
+				recordFailure(fmt.Errorf("windivert redirector: %w", err))
 			}
 		}()
 	} else {
 		explicitSrv = &http.Server{
-			Addr:              *listenAddr,
+			Addr:              cfg.listenAddr,
 			Handler:           proxyHandler,
 			ReadHeaderTimeout: 15 * time.Second,
 		}
 		go func() {
-			logger.Info("oni-agent listening (explicit MITM proxy)", "addr", *listenAddr, "policy_version", initialPolicy.Version)
+			logger.Info("oni-agent listening (explicit MITM proxy)", "addr", cfg.listenAddr, "policy_version", initialPolicy.Version)
 			if err := explicitSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 				logger.Error("proxy server stopped unexpectedly", "err", err)
-				stop()
+				recordFailure(fmt.Errorf("explicit proxy server: %w", err))
 			}
 		}()
 	}
 
-	<-ctx.Done()
+	<-runCtx.Done()
 	logger.Info("shutting down gracefully...")
 	// Fail-Open prioritário: fecha os handles WinDivert antes de encerrar os listeners locais.
 	if redirector != nil {
@@ -333,6 +394,28 @@ func main() {
 		_ = transparentHTTPSrv.Shutdown(shutdownCtx)
 	}
 	bgWG.Wait()
+
+	errMu.Lock()
+	defer errMu.Unlock()
+	return runErr
+}
+
+func openLogWriter(path string) (io.Writer, func() error, error) {
+	trimmed := strings.TrimSpace(path)
+	if trimmed == "" {
+		return os.Stdout, func() error { return nil }, nil
+	}
+	dir := filepath.Dir(trimmed)
+	if dir != "" && dir != "." {
+		if err := os.MkdirAll(dir, 0o750); err != nil {
+			return nil, nil, fmt.Errorf("create log directory: %w", err)
+		}
+	}
+	f, err := os.OpenFile(trimmed, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return nil, nil, err
+	}
+	return f, f.Close, nil
 }
 
 func parseListenPort(addr string) (uint16, error) {

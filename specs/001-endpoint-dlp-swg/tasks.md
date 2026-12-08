@@ -147,17 +147,17 @@ description: "Lista de tarefas ordenada por dependências para o Agente Endpoint
 
 ### Tests for User Story 4 ⚠️
 
-- [ ] T055 [P] [US4] Escrever testes unitários de formatação e fallback de identidade corporativa (`DOMÍNIO\usuário`, usuário local e fallback `SYSTEM` sem sessão ativa) em `internal/infrastructure/identity/resolver_test.go`
+- [X] T055 [P] [US4] Escrever testes unitários de formatação e fallback de identidade corporativa (`DOMÍNIO\usuário`, usuário local e fallback `SYSTEM` sem sessão ativa) em `internal/infrastructure/identity/resolver_test.go`
 
 ### Implementation for User Story 4
 
-- [ ] T056 [P] [US4] Implementar resolvedor de identidade Windows (`//go:build windows`) via `NewLazyDLL("wtsapi32.dll")` (`WTSGetActiveConsoleSessionId` + `WTSQuerySessionInformationW` para `WTSDomainName`/`WTSUserName` com fallback `SYSTEM`) satisfazendo `domain.IdentityResolver` em `internal/infrastructure/identity/resolver_windows.go`
-- [ ] T057 [P] [US4] Implementar runner de serviço Windows (`//go:build windows`) usando `golang.org/x/sys/windows/svc` (`svc.IsWindowsService()`, handlers `Start`/`Stop`/`Shutdown` integrados ao `context.Context` e Fail-Open) em `internal/infrastructure/winsvc/service_windows.go`
-- [ ] T058 [P] [US4] Implementar runner interativo não-Windows (`//go:build !windows`) com captura de `SIGINT`/`SIGTERM` em `internal/infrastructure/winsvc/service_other.go`
-- [ ] T059 [US4] Integrar `winsvc.Run` no bootstrap do agente para alternar automaticamente entre execução interativa e Windows Service (`SYSTEM`) em `cmd/agent/main.go` (depende de T056, T057, T058)
-- [ ] T060 [P] [US4] Criar script PowerShell automatizado de provisionamento (instala `ca.crt` em `Cert:\LocalMachine\Root`, copia binário/DLLs, registra e inicia serviço `AnjoDLPAgent` como `LocalSystem` com inicialização automática e ACLs protegidas) em `scripts/windows/install.ps1`
-- [ ] T061 [P] [US4] Criar script PowerShell automatizado de desinstalação limpa (para e remove serviço `AnjoDLPAgent`, remove opcionalmente a Root CA e limpa artefatos) em `scripts/windows/uninstall.ps1`
-- [ ] T062 [US4] Atualizar `README.md` (padrão TruffleHog) com guia completo de implantação como Windows Service, provisionamento da Root CA e resolução de identidade AD em `README.md`
+- [X] T056 [P] [US4] Implementar resolvedor de identidade Windows (`//go:build windows`) via `NewLazyDLL("wtsapi32.dll")` (`WTSGetActiveConsoleSessionId` + `WTSQuerySessionInformationW` para `WTSDomainName`/`WTSUserName` com fallback `SYSTEM`) satisfazendo `domain.IdentityResolver` em `internal/infrastructure/identity/resolver_windows.go`
+- [X] T057 [P] [US4] Implementar runner de serviço Windows (`//go:build windows`) usando `golang.org/x/sys/windows/svc` (`svc.IsWindowsService()`, handlers `Start`/`Stop`/`Shutdown` integrados ao `context.Context` e Fail-Open) em `internal/infrastructure/winsvc/service_windows.go`
+- [X] T058 [P] [US4] Implementar runner interativo não-Windows (`//go:build !windows`) com captura de `SIGINT`/`SIGTERM` em `internal/infrastructure/winsvc/service_other.go`
+- [X] T059 [US4] Integrar `winsvc.Run` no bootstrap do agente para alternar automaticamente entre execução interativa e Windows Service (`SYSTEM`) em `cmd/agent/main.go` (depende de T056, T057, T058)
+- [X] T060 [P] [US4] Criar script PowerShell automatizado de provisionamento (instala `ca.crt` em `Cert:\LocalMachine\Root`, copia binário/DLLs, registra e inicia serviço `AnjoDLPAgent` como `LocalSystem` com inicialização automática e ACLs protegidas) em `scripts/windows/install.ps1`
+- [X] T061 [P] [US4] Criar script PowerShell automatizado de desinstalação limpa (para e remove serviço `AnjoDLPAgent`, remove opcionalmente a Root CA e limpa artefatos) em `scripts/windows/uninstall.ps1`
+- [X] T062 [US4] Atualizar `README.md` (padrão TruffleHog) com guia completo de implantação como Windows Service, provisionamento da Root CA e resolução de identidade AD em `README.md`
 
 **Checkpoint (Fase 4)**: Serviço Windows validado após reboot, atribuição `DOMÍNIO\usuário` confirmada nos alertas, recusa de parada por usuário padrão validada e `README.md` completo.
 
@@ -167,8 +167,8 @@ description: "Lista de tarefas ordenada por dependências para o Agente Endpoint
 
 **Purpose**: Endurecimento final de segurança, benchmarks de latência do Data Plane (`< 50 ms` p95) e validação integral de todos os portões da Constituição v1.2.0.
 
-- [ ] T063 [P] Adicionar benchmark automatizado do caminho crítico `InspectRequest` (`go test -bench`) validando latência p95 `< 50 ms` (`SC-004`) sob carga concorrente em `internal/application/inspect_request_bench_test.go`
-- [ ] T064 Executar auditoria final de segurança e privacidade (verificar que nenhum log ou alerta em `bbolt`/PostgreSQL/Telegram vaza credenciais sem máscara e que tokens Bearer nunca são logados) em `internal/infrastructure/`
+- [X] T063 [P] Adicionar benchmark automatizado do caminho crítico `InspectRequest` (`go test -bench`) validando latência p95 `< 50 ms` (`SC-004`) sob carga concorrente em `internal/application/inspect_request_bench_test.go`
+- [X] T064 Executar auditoria final de segurança e privacidade (verificar que nenhum log ou alerta em `bbolt`/PostgreSQL/Telegram vaza credenciais sem máscara e que tokens Bearer nunca são logados) em `internal/infrastructure/`
 - [ ] T065 Executar esteira completa `./scripts/ci-local.sh` e validar todos os cenários finais de `specs/001-endpoint-dlp-swg/quickstart.md` antes do merge na `main` em `scripts/ci-local.sh`
 
 ---
