@@ -16,6 +16,7 @@ import (
 	"github.com/Fet0b/oni/internal/application"
 	"github.com/Fet0b/oni/internal/domain"
 	"github.com/Fet0b/oni/internal/infrastructure/cache"
+	"github.com/Fet0b/oni/internal/infrastructure/promptparser"
 )
 
 type stubAlertStore struct {
@@ -681,5 +682,204 @@ func TestC2APIPromptContextListDetailAndValidation(t *testing.T) {
 	evs := auditStore.Events()
 	if len(evs) != 2 || evs[0].Action != domain.AuditPublishPolicy || evs[1].Action != domain.AuditExportAlerts {
 		t.Fatalf("expected publish_policy and export_alerts audit events, got %+v", evs)
+	}
+}
+
+func TestC2APIAlertDetailPromptParsing(t *testing.T) {
+	initial, _ := domain.NewPolicy("v1", domain.PolicyModeBlock, []string{"chatgpt.com"}, nil, nil)
+	cached, err := cache.NewCachedPolicyStore(cache.NewMemoryPolicyRepository(initial), initial)
+	if err != nil {
+		t.Fatalf("NewCachedPolicyStore error: %v", err)
+	}
+
+	alertStore := newStubAlertStore()
+	ingestUC := application.NewIngestAlertUseCase(alertStore, nil, 0, nil).
+		WithPromptExtractor(promptparser.NewDefaultRegistry())
+
+	router := NewRouter(RouterConfig{
+		Auth: AuthConfig{
+			AgentToken: "agent-tok",
+			AdminToken: "admin-tok",
+		},
+		PolicyCache:  cached,
+		ManagePolicy: application.NewManagePolicyUseCase(cached),
+		IngestAlert:  ingestUC,
+	})
+	srv := httptest.NewServer(router)
+	defer srv.Close()
+
+	postAlert := func(a domain.SecurityAlert) {
+		t.Helper()
+		b, _ := json.Marshal(a)
+		req, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/v1/alerts", bytes.NewReader(b))
+		req.Header.Set("Authorization", "Bearer agent-tok")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("POST /alerts error: %v", err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusAccepted {
+			t.Fatalf("POST /alerts status = %d, want 202", resp.StatusCode)
+		}
+	}
+
+	getDetail := func(id string) map[string]any {
+		t.Helper()
+		req, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/v1/alerts/"+id, nil)
+		req.Header.Set("Authorization", "Bearer admin-tok")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("GET /alerts/%s error: %v", id, err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET /alerts/%s status = %d, want 200", id, resp.StatusCode)
+		}
+		if cc := resp.Header.Get("Cache-Control"); cc != "no-store" {
+			t.Fatalf("Cache-Control = %q, want no-store", cc)
+		}
+		var out map[string]any
+		if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+			t.Fatalf("decode detail %s: %v", id, err)
+		}
+		if _, hasRaw := out["raw_secret"]; hasRaw {
+			t.Fatalf("detail %s leaked raw_secret key", id)
+		}
+		return out
+	}
+
+	const chatRaw = `{"action":"next","messages":[{"id":"m1","author":{"role":"user"},"content":{"content_type":"text","parts":["Analise esta chave AKIA**************** agora"]}}],"model":"auto"}`
+	postAlert(domain.SecurityAlert{
+		ID:               "evt-chatgpt-1",
+		Timestamp:        time.Now().UTC(),
+		Username:         `CORP\joao`,
+		Hostname:         "WKS-01",
+		URL:              "https://chatgpt.com/backend-api/f/conversation",
+		PolicyVersion:    "v1",
+		RuleIDs:          []string{"AWS_KEY"},
+		Action:           domain.DecisionBlock,
+		MaskedSnippet:    "AKIA****************",
+		RawSecret:        "AKIAIOSFODNN7EXAMPLE",
+		SanitizedContext: chatRaw,
+	})
+
+	detail := getDetail("evt-chatgpt-1")
+	if detail["parse_mode"] != "specific" || detail["parser_name"] != "chatgpt.com" {
+		t.Fatalf("unexpected parse metadata: %+v", detail)
+	}
+	if detail["parsed_prompt"] != "Analise esta chave AKIA**************** agora" {
+		t.Fatalf("unexpected parsed_prompt: %v", detail["parsed_prompt"])
+	}
+	if detail["sanitized_context"] != chatRaw {
+		t.Fatalf("expected full sanitized_context preserved for Ver bruto")
+	}
+
+	// Caso 2: Outra origem reconhecida pelo GenericParser.
+	const genericRaw = `{"message":"Senha Minh************* vazada","trace_id":"abc"}`
+	postAlert(domain.SecurityAlert{
+		ID:               "evt-generic-1",
+		Timestamp:        time.Now().UTC(),
+		Username:         `CORP\maria`,
+		Hostname:         "WKS-02",
+		URL:              "https://httpbin.org/post",
+		PolicyVersion:    "v1",
+		RuleIDs:          []string{"CORP_PASS"},
+		Action:           domain.DecisionAlertOnly,
+		MaskedSnippet:    "Minh*************",
+		RawSecret:        "MinhaEmpresa@2026",
+		SanitizedContext: genericRaw,
+	})
+	genericDetail := getDetail("evt-generic-1")
+	if genericDetail["parse_mode"] != "generic" || genericDetail["parser_name"] != "generic" {
+		t.Fatalf("expected generic parse_mode, got %+v", genericDetail)
+	}
+	if genericDetail["parsed_prompt"] != "Senha Minh************* vazada" || genericDetail["sanitized_context"] != genericRaw {
+		t.Fatalf("unexpected generic parsed_prompt/raw: %+v", genericDetail)
+	}
+
+	// Caso 3: Telemetria NDJSON do ChatGPT (turn-analytics com {CPF}) cai para modo raw.
+	const telemetryRaw = `{"request_id":"c04b1dff","turn_analytics":{"first_input_to_submit_ms":45453.{CPF}},"oai":{"skip_upstream":false},"message":"Turn exchange complete","logger":{"name":"turn-analytics"}}` + "\n" +
+		`{"first_activity_ms":3369.{CPF},"oai":{"skip_upstream":true},"message":"Turn latency observation","logger":{"name":"turn-analytics"}}`
+	postAlert(domain.SecurityAlert{
+		ID:               "evt-raw-telemetry",
+		Timestamp:        time.Now().UTC(),
+		Username:         `CORP\carlos`,
+		Hostname:         "WKS-03",
+		URL:              "https://chatgpt.com/ces/v1/t",
+		PolicyVersion:    "v1",
+		RuleIDs:          []string{"CPF3"},
+		Action:           domain.DecisionReplace,
+		MaskedSnippet:    "80000000745",
+		RawSecret:        "80000000745",
+		SanitizedContext: telemetryRaw,
+	})
+	teleDetail := getDetail("evt-raw-telemetry")
+	if teleDetail["parse_mode"] != "raw" {
+		t.Fatalf("expected telemetry NDJSON to fall back to raw, got %+v", teleDetail)
+	}
+	if _, hasParsed := teleDetail["parsed_prompt"]; hasParsed {
+		t.Fatalf("raw fallback must omit parsed_prompt: %+v", teleDetail)
+	}
+	if teleDetail["sanitized_context"] != telemetryRaw {
+		t.Fatalf("expected telemetry raw context preserved")
+	}
+
+	// Caso 4: JSON truncado com context_truncated=true cai para modo raw.
+	const truncRaw = `{"action":"next","messages":[{"author":{"role":"user"},"content":{"parts":["cortado AKIA****************`
+	postAlert(domain.SecurityAlert{
+		ID:               "evt-raw-trunc",
+		Timestamp:        time.Now().UTC(),
+		Username:         `CORP\carlos`,
+		Hostname:         "WKS-03",
+		URL:              "https://chatgpt.com/backend-api/f/conversation",
+		PolicyVersion:    "v1",
+		RuleIDs:          []string{"AWS_KEY"},
+		Action:           domain.DecisionBlock,
+		MaskedSnippet:    "AKIA****************",
+		RawSecret:        "AKIAIOSFODNN7EXAMPLE",
+		SanitizedContext: truncRaw,
+		ContextTruncated: true,
+	})
+	truncDetail := getDetail("evt-raw-trunc")
+	if truncDetail["parse_mode"] != "raw" || truncDetail["context_truncated"] != true || truncDetail["sanitized_context"] != truncRaw {
+		t.Fatalf("unexpected truncated raw fallback detail: %+v", truncDetail)
+	}
+
+	// Caso 5: Texto livre sem estrutura cai para modo raw.
+	const plainRaw = "secret=AKIA****************"
+	postAlert(domain.SecurityAlert{
+		ID:               "evt-raw-plain",
+		Timestamp:        time.Now().UTC(),
+		Username:         `CORP\ana`,
+		Hostname:         "WKS-04",
+		URL:              "https://pastebin.com/raw/1",
+		PolicyVersion:    "v1",
+		RuleIDs:          []string{"AWS_KEY"},
+		Action:           domain.DecisionBlock,
+		MaskedSnippet:    "AKIA****************",
+		RawSecret:        "AKIAIOSFODNN7EXAMPLE",
+		SanitizedContext: plainRaw,
+	})
+	plainDetail := getDetail("evt-raw-plain")
+	if plainDetail["parse_mode"] != "raw" || plainDetail["sanitized_context"] != plainRaw {
+		t.Fatalf("unexpected plain raw fallback detail: %+v", plainDetail)
+	}
+
+	// Caso 6: Alerta legado sem contexto capturado.
+	postAlert(domain.SecurityAlert{
+		ID:            "evt-legacy-1",
+		Timestamp:     time.Now().UTC(),
+		Username:      `CORP\ana`,
+		Hostname:      "WKS-04",
+		URL:           "https://pastebin.com/api/api_post.php",
+		PolicyVersion: "v1",
+		RuleIDs:       []string{"AWS_KEY"},
+		Action:        domain.DecisionBlock,
+		MaskedSnippet: "AKIA****************",
+		RawSecret:     "AKIAIOSFODNN7EXAMPLE",
+	})
+	legacyDetail := getDetail("evt-legacy-1")
+	if legacyDetail["has_context"] != false || legacyDetail["parse_mode"] != "raw" {
+		t.Fatalf("unexpected legacy detail: %+v", legacyDetail)
 	}
 }

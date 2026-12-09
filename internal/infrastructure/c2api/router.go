@@ -216,26 +216,30 @@ type alertListItem struct {
 }
 
 // alertDetailResponse é o DTO carregado sob demanda ao abrir o modal de um alerta.
-// Mantém raw_secret estritamente omitido (exclusivo de POST /reveal).
+// Mantém raw_secret estritamente omitido (exclusivo de POST /reveal) e expõe o
+// resultado do parsing por site ao lado de sanitized_context (usado pelo botão "Ver bruto").
 type alertDetailResponse struct {
-	ID               string                `json:"id"`
-	Timestamp        time.Time             `json:"timestamp"`
-	Username         string                `json:"username"`
-	Hostname         string                `json:"hostname"`
-	URL              string                `json:"url"`
-	PolicyVersion    string                `json:"policy_version"`
-	RuleIDs          []string              `json:"rule_ids"`
-	Action           domain.DecisionAction `json:"action"`
-	MaskedSnippet    string                `json:"masked_snippet"`
-	HasRawSecret     bool                  `json:"has_raw_secret"`
-	HasContext       bool                  `json:"has_context"`
-	SanitizedContext string                `json:"sanitized_context,omitempty"`
-	ContextTruncated bool                  `json:"context_truncated"`
+	ID               string                 `json:"id"`
+	Timestamp        time.Time              `json:"timestamp"`
+	Username         string                 `json:"username"`
+	Hostname         string                 `json:"hostname"`
+	URL              string                 `json:"url"`
+	PolicyVersion    string                 `json:"policy_version"`
+	RuleIDs          []string               `json:"rule_ids"`
+	Action           domain.DecisionAction  `json:"action"`
+	MaskedSnippet    string                 `json:"masked_snippet"`
+	HasRawSecret     bool                   `json:"has_raw_secret"`
+	HasContext       bool                   `json:"has_context"`
+	SanitizedContext string                 `json:"sanitized_context,omitempty"`
+	ParsedPrompt     string                 `json:"parsed_prompt,omitempty"`
+	ParseMode        domain.PromptParseMode `json:"parse_mode"`
+	ParserName       string                 `json:"parser_name,omitempty"`
+	ContextTruncated bool                   `json:"context_truncated"`
 }
 
 // handleGetAlertDetail devolve o contexto já sanitizado sob demanda (Cache-Control: no-store).
 func (h *handler) handleGetAlertDetail(w http.ResponseWriter, r *http.Request) {
-	alert, err := h.ingestAlert.GetByID(r.Context(), r.PathValue("id"))
+	detail, err := h.ingestAlert.GetDetail(r.Context(), r.PathValue("id"))
 	if err != nil {
 		if errors.Is(err, domain.ErrAlertNotFound) {
 			writeError(w, http.StatusNotFound, "alert not found")
@@ -244,6 +248,12 @@ func (h *handler) handleGetAlertDetail(w http.ResponseWriter, r *http.Request) {
 		h.logger.Error("failed loading alert detail", "err", err)
 		writeError(w, http.StatusInternalServerError, "failed loading alert detail")
 		return
+	}
+
+	alert := detail.Alert
+	parseMode := detail.Parsed.Mode
+	if parseMode == "" {
+		parseMode = domain.ParseModeRaw
 	}
 
 	w.Header().Set("Cache-Control", "no-store")
@@ -260,6 +270,9 @@ func (h *handler) handleGetAlertDetail(w http.ResponseWriter, r *http.Request) {
 		HasRawSecret:     alert.HasRawSecret || alert.RawSecret != "",
 		HasContext:       alert.HasContext || alert.SanitizedContext != "",
 		SanitizedContext: alert.SanitizedContext,
+		ParsedPrompt:     detail.Parsed.Text,
+		ParseMode:        parseMode,
+		ParserName:       detail.Parsed.ParserName,
 		ContextTruncated: alert.ContextTruncated,
 	})
 }

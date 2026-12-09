@@ -417,3 +417,49 @@ func TestEmbeddedFeature004UIContracts(t *testing.T) {
 		}
 	}
 }
+
+func TestEmbeddedFeature005UIContracts(t *testing.T) {
+	readAsset := func(p string) string {
+		t.Helper()
+		b, err := fs.ReadFile(staticFiles, p)
+		if err != nil {
+			t.Fatalf("ReadFile(%q): %v", p, err)
+		}
+		return string(b)
+	}
+
+	indexHTML := readAsset("static/index.html")
+	for _, want := range []string{
+		`id="alert-context-parse-badge"`,
+		`id="alert-context-toggle-raw-btn"`,
+		`Ver bruto`,
+	} {
+		if !strings.Contains(indexHTML, want) {
+			t.Fatalf("static/index.html missing %q", want)
+		}
+	}
+
+	stylesCSS := readAsset("static/assets/styles.css")
+	if !strings.Contains(stylesCSS, `.context-viewer-controls`) {
+		t.Fatal("static/assets/styles.css missing .context-viewer-controls")
+	}
+
+	appJS := readAsset("static/assets/app.js")
+	for _, want := range []string{
+		"alertModalContextView",
+		"alert-context-parse-badge",
+		"alert-context-toggle-raw-btn",
+		"parsed_prompt",
+		"parse_mode",
+		"parser_name",
+		"Ver bruto",
+		"Ver prompt extraído",
+		"Extraído:",
+		"Payload bruto",
+		".textContent",
+	} {
+		if !strings.Contains(appJS, want) {
+			t.Fatalf("static/assets/app.js missing %q", want)
+		}
+	}
+}

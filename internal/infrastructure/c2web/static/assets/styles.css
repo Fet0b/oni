@@ -848,6 +848,13 @@ button:focus-visible {
   flex-wrap: wrap;
 }
 
+.context-viewer-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
 .secret-value-pre,
 .sim-replaced-pre,
 .context-viewer-pre {
