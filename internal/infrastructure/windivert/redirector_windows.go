@@ -23,10 +23,13 @@ const (
 	layerFlow    uint32 = 2
 
 	flagSniff    uint64 = 0x0001
+	flagDrop     uint64 = 0x0002
 	flagRecvOnly uint64 = 0x0004
 
-	eventFlowEstablished uint8 = 3
-	eventFlowDeleted     uint8 = 4
+	// Valores exatos do enum WINDIVERT_EVENT em windivert.h (v2.2.2):
+	// WINDIVERT_EVENT_FLOW_ESTABLISHED = 1, WINDIVERT_EVENT_FLOW_DELETED = 2.
+	eventFlowEstablished uint8 = 1
+	eventFlowDeleted     uint8 = 2
 
 	shutdownBoth uint32 = 3
 
@@ -62,20 +65,35 @@ func (a *windivertAddress) clearOutbound() {
 
 type flowData struct {
 	processID  uint32
-	localAddr  [4]byte
-	remoteAddr [4]byte
+	localAddr  netip.Addr
+	remoteAddr netip.Addr
 	localPort  uint16
 	remotePort uint16
 	protocol   uint8
 }
 
-func parseFlowData(data *[64]byte) flowData {
+func parseFlowData(data *[64]byte, isIPv6 bool) flowData {
 	var f flowData
 	f.processID = binary.LittleEndian.Uint32(data[16:20])
-	// No WinDivert 2.2, LocalAddr[0]/RemoteAddr[0] IPv4 vêm em host-order (uint32);
-	// PutUint32 BigEndian converte diretamente para os 4 octetos da rede.
-	binary.BigEndian.PutUint32(f.localAddr[:], binary.LittleEndian.Uint32(data[20:24]))
-	binary.BigEndian.PutUint32(f.remoteAddr[:], binary.LittleEndian.Uint32(data[36:40]))
+	if isIPv6 {
+		// No WinDivert 2.2, WinDivertHelperNtohIPv6Address inverte os 16 bytes (WinDivertByteSwap128):
+		// LocalAddr[3] contém os 4 primeiros bytes da rede em little-endian e LocalAddr[0] os 4 últimos.
+		var local16, remote16 [16]byte
+		for i := 0; i < 16; i++ {
+			local16[i] = data[20+(15-i)]
+			remote16[i] = data[36+(15-i)]
+		}
+		f.localAddr = netip.AddrFrom16(local16)
+		f.remoteAddr = netip.AddrFrom16(remote16)
+	} else {
+		// No WinDivert 2.2, LocalAddr[0]/RemoteAddr[0] IPv4 vêm em host-order (uint32);
+		// PutUint32 BigEndian converte diretamente para os 4 octetos da rede.
+		var local4, remote4 [4]byte
+		binary.BigEndian.PutUint32(local4[:], binary.LittleEndian.Uint32(data[20:24]))
+		binary.BigEndian.PutUint32(remote4[:], binary.LittleEndian.Uint32(data[36:40]))
+		f.localAddr = netip.AddrFrom4(local4)
+		f.remoteAddr = netip.AddrFrom4(remote4)
+	}
 	f.localPort = binary.LittleEndian.Uint16(data[52:54])
 	f.remotePort = binary.LittleEndian.Uint16(data[54:56])
 	f.protocol = data[56]
@@ -95,6 +113,7 @@ type Config struct {
 type Redirector struct {
 	httpPort  uint16
 	httpsPort uint16
+	selfPID   uint32
 	flows     *FlowTable
 	nat       *NATTable
 	logger    *slog.Logger
@@ -106,10 +125,12 @@ type Redirector struct {
 	procCalcChecksum *windows.LazyProc
 	procShutdown     *windows.LazyProc
 	procClose        *windows.LazyProc
+	procGetTCPTable  *windows.LazyProc
 
 	mu         sync.Mutex
 	flowHandle windows.Handle
 	netHandle  windows.Handle
+	quicHandle windows.Handle
 	closeOnce  sync.Once
 }
 
@@ -147,10 +168,14 @@ func NewRedirector(cfg Config) (*Redirector, error) {
 		return nil, fmt.Errorf("failed loading %s (ensure WinDivert.dll and WinDivert64.sys are next to oni-agent.exe): %w", dllPath, err)
 	}
 
+	selfPID := uint32(os.Getpid())
+	iphlpapi := windows.NewLazySystemDLL("iphlpapi.dll")
+
 	return &Redirector{
 		httpPort:         cfg.HTTPProxyPort,
 		httpsPort:        cfg.HTTPSProxyPort,
-		flows:            NewFlowTable(uint32(os.Getpid())),
+		selfPID:          selfPID,
+		flows:            NewFlowTable(selfPID),
 		nat:              nat,
 		logger:           logger,
 		dll:              dll,
@@ -160,20 +185,23 @@ func NewRedirector(cfg Config) (*Redirector, error) {
 		procCalcChecksum: dll.NewProc("WinDivertHelperCalcChecksums"),
 		procShutdown:     dll.NewProc("WinDivertShutdown"),
 		procClose:        dll.NewProc("WinDivertClose"),
+		procGetTCPTable:  iphlpapi.NewProc("GetExtendedTcpTable"),
 	}, nil
 }
 
-// Start abre os handles FLOW e NETWORK e executa os loops até cancelamento ou Close().
-// Em qualquer saída (graciosa ou erro), Close() fecha os handles garantindo Fail-Open imediato.
+// Start abre os handles FLOW, NETWORK e DROP-QUIC (UDP 443) e executa os loops até cancelamento ou Close().
+// Em qualquer saída (graciosa ou erro), Close() fecha todos os handles garantindo Fail-Open imediato.
 func (r *Redirector) Start(ctx context.Context) error {
-	flowFilter := "outbound and tcp and ip and (tcp.DstPort == 80 or tcp.DstPort == 443)"
+	// Na camada WINDIVERT_LAYER_FLOW, campos de cabeçalho de pacote (ip, tcp.DstPort) são inválidos
+	// e causam ERROR_INVALID_PARAMETER; sem filtro de família, cobrimos IPv4 e IPv6.
+	flowFilter := "outbound and tcp and (remotePort == 80 or remotePort == 443)"
 	flowHandle, err := r.openHandle(flowFilter, layerFlow, 1000, flagSniff|flagRecvOnly)
 	if err != nil {
 		return fmt.Errorf("open WinDivert FLOW handle (run as Administrator): %w", err)
 	}
 
 	netFilter := fmt.Sprintf(
-		"tcp and ip and ((outbound and !loopback and (tcp.DstPort == 80 or tcp.DstPort == 443)) or (outbound and (tcp.SrcPort == %d or tcp.SrcPort == %d)))",
+		"tcp and ((outbound and !loopback and (tcp.DstPort == 80 or tcp.DstPort == 443)) or (outbound and (tcp.SrcPort == %d or tcp.SrcPort == %d)))",
 		r.httpPort,
 		r.httpsPort,
 	)
@@ -183,9 +211,20 @@ func (r *Redirector) Start(ctx context.Context) error {
 		return fmt.Errorf("open WinDivert NETWORK handle (run as Administrator): %w", err)
 	}
 
+	// Descarta UDP/443 (QUIC / HTTP/3) diretamente no kernel enquanto o agente está ativo para que
+	// navegadores modernos (Chrome/Edge) façam fallback transparente para TLS sobre TCP/443.
+	// No Close() ou crash do processo, o handle é encerrado restaurando UDP/443 (Fail-Open).
+	quicHandle, err := r.openHandle("outbound and !loopback and udp and udp.DstPort == 443", layerNetwork, -100, flagDrop|flagRecvOnly)
+	if err != nil {
+		_ = r.closeHandle(netHandle)
+		_ = r.closeHandle(flowHandle)
+		return fmt.Errorf("open WinDivert QUIC drop handle (run as Administrator): %w", err)
+	}
+
 	r.mu.Lock()
 	r.flowHandle = flowHandle
 	r.netHandle = netHandle
+	r.quicHandle = quicHandle
 	r.mu.Unlock()
 
 	// Fail-Open garantido: assim que ctx cancelar, fecha ambos handles para liberar o tráfego direto.
@@ -233,10 +272,16 @@ func (r *Redirector) Close() error {
 		r.mu.Lock()
 		fh := r.flowHandle
 		nh := r.netHandle
+		qh := r.quicHandle
 		r.flowHandle = 0
 		r.netHandle = 0
+		r.quicHandle = 0
 		r.mu.Unlock()
 
+		if qh != 0 && qh != windows.InvalidHandle {
+			_, _, _ = r.procShutdown.Call(uintptr(qh), uintptr(shutdownBoth))
+			_ = r.closeHandle(qh)
+		}
 		if nh != 0 && nh != windows.InvalidHandle {
 			_, _, _ = r.procShutdown.Call(uintptr(nh), uintptr(shutdownBoth))
 			_ = r.closeHandle(nh)
@@ -262,17 +307,14 @@ func (r *Redirector) runFlowLoop(ctx context.Context, h windows.Handle) {
 			}
 			return
 		}
-		if addr.isIPv6() {
-			continue
-		}
-		fd := parseFlowData(&addr.Data)
+		fd := parseFlowData(&addr.Data, addr.isIPv6())
 		if fd.protocol != 6 {
 			continue
 		}
 		key := FlowKey{
-			LocalAddr:  netip.AddrFrom4(fd.localAddr),
+			LocalAddr:  fd.localAddr,
 			LocalPort:  fd.localPort,
-			RemoteAddr: netip.AddrFrom4(fd.remoteAddr),
+			RemoteAddr: fd.remoteAddr,
 			RemotePort: fd.remotePort,
 		}
 		switch addr.event() {
@@ -300,67 +342,151 @@ func (r *Redirector) runNetworkLoop(ctx context.Context, h windows.Handle) {
 			return
 		}
 		pkt := pktBuf[:n]
-		parsed, ok := ParseIPv4TCP(pkt)
-		if !ok {
-			_ = r.sendPacket(h, pkt, &addr)
+		if addr.isIPv6() {
+			r.handleIPv6Packet(h, pkt, &addr)
 			continue
 		}
-
-		// Ramo A: tráfego de saída para portas 80 ou 443.
-		if parsed.DstPort == 80 || parsed.DstPort == 443 {
-			flowKey := FlowKey{
-				LocalAddr:  netip.AddrFrom4(parsed.SrcIP),
-				LocalPort:  parsed.SrcPort,
-				RemoteAddr: netip.AddrFrom4(parsed.DstIP),
-				RemotePort: parsed.DstPort,
-			}
-			// Prevenção de loop infinito: tráfego originado pelo próprio PID do agente passa direto.
-			if r.flows.IsSelfFlow(flowKey) {
-				_ = r.sendPacket(h, pkt, &addr)
-				continue
-			}
-
-			redirectPort := r.httpPort
-			if parsed.DstPort == 443 {
-				redirectPort = r.httpsPort
-			}
-
-			natKey := NATKey{
-				ClientAddr: netip.AddrFrom4(parsed.SrcIP),
-				ClientPort: parsed.SrcPort,
-			}
-			r.nat.Put(natKey, NATEntry{
-				OrigDstAddr:  netip.AddrFrom4(parsed.DstIP),
-				OrigDstPort:  parsed.DstPort,
-				RedirectPort: redirectPort,
-			})
-
-			// Aplica DNAT local (destino vira o próprio IP do cliente + porta transparente do proxy)
-			// e limpa a flag Outbound para injetar como entrada no listener local.
-			RewriteIPv4TCPDest(pkt, parsed.SrcIP, redirectPort)
-			addr.clearOutbound()
-			r.calcChecksums(pkt, &addr)
-			_ = r.sendPacket(h, pkt, &addr)
-			continue
-		}
-
-		// Ramo B: pacotes de resposta do proxy transparente (porta 18080/18443 -> cliente).
-		if parsed.SrcPort == r.httpPort || parsed.SrcPort == r.httpsPort {
-			natKey := NATKey{
-				ClientAddr: netip.AddrFrom4(parsed.DstIP),
-				ClientPort: parsed.DstPort,
-			}
-			if entry, found := r.nat.Get(natKey); found {
-				RewriteIPv4TCPSrc(pkt, entry.OrigDstAddr.As4(), entry.OrigDstPort)
-				addr.clearOutbound()
-				r.calcChecksums(pkt, &addr)
-			}
-			_ = r.sendPacket(h, pkt, &addr)
-			continue
-		}
-
-		_ = r.sendPacket(h, pkt, &addr)
+		r.handleIPv4Packet(h, pkt, &addr)
 	}
+}
+
+func (r *Redirector) handleIPv4Packet(h windows.Handle, pkt []byte, addr *windivertAddress) {
+	parsed, ok := ParseIPv4TCP(pkt)
+	if !ok {
+		_ = r.sendPacket(h, pkt, addr)
+		return
+	}
+
+	// Ramo A: tráfego de saída para portas 80 ou 443.
+	if parsed.DstPort == 80 || parsed.DstPort == 443 {
+		flowKey := FlowKey{
+			LocalAddr:  netip.AddrFrom4(parsed.SrcIP),
+			LocalPort:  parsed.SrcPort,
+			RemoteAddr: netip.AddrFrom4(parsed.DstIP),
+			RemotePort: parsed.DstPort,
+		}
+		// Prevenção de loop infinito (sem corrida entre FLOW e NETWORK):
+		// tráfego originado pelo próprio PID do agente passa direto sem DNAT.
+		if r.isSelfFlow(flowKey) {
+			_ = r.sendPacket(h, pkt, addr)
+			return
+		}
+
+		redirectPort := r.httpPort
+		if parsed.DstPort == 443 {
+			redirectPort = r.httpsPort
+		}
+
+		// Após a reflexão (troca SrcIP <-> DstIP), o listener local enxerga
+		// RemoteAddr = OrigDstIP:ClientPort; indexamos a NATTable por essa tupla.
+		natKey := NATKey{
+			ClientAddr: netip.AddrFrom4(parsed.DstIP),
+			ClientPort: parsed.SrcPort,
+		}
+		r.nat.Put(natKey, NATEntry{
+			OrigDstAddr:  netip.AddrFrom4(parsed.DstIP),
+			OrigDstPort:  parsed.DstPort,
+			RedirectPort: redirectPort,
+		})
+
+		// Reflexão padrão WinDivert (streamdump.c): troca SrcIP <-> DstIP e altera
+		// DstPort para o listener local (18080/18443) com Outbound=0. Evita SrcIP==DstIP
+		// que o kernel TCP/IP do Windows descarta silenciosamente (proteção contra ataque LAND).
+		origSrcIP := parsed.SrcIP
+		origDstIP := parsed.DstIP
+		RewriteIPv4TCPSrc(pkt, origDstIP, parsed.SrcPort)
+		RewriteIPv4TCPDest(pkt, origSrcIP, redirectPort)
+		addr.clearOutbound()
+		r.calcChecksums(pkt, addr)
+		_ = r.sendPacket(h, pkt, addr)
+		return
+	}
+
+	// Ramo B: pacotes de resposta do proxy transparente (porta 18080/18443 -> cliente refletido).
+	if parsed.SrcPort == r.httpPort || parsed.SrcPort == r.httpsPort {
+		natKey := NATKey{
+			ClientAddr: netip.AddrFrom4(parsed.DstIP),
+			ClientPort: parsed.DstPort,
+		}
+		if entry, found := r.nat.Get(natKey); found && entry.OrigDstAddr.Is4() {
+			// Reflexão inversa: restaura Src=OrigDstIP:OrigDstPort e Dst=ClientIP:ClientPort
+			// e reinjeta como entrada (Outbound=0) para o cliente original.
+			localIP := parsed.SrcIP
+			RewriteIPv4TCPSrc(pkt, entry.OrigDstAddr.As4(), entry.OrigDstPort)
+			RewriteIPv4TCPDest(pkt, localIP, parsed.DstPort)
+			addr.clearOutbound()
+			r.calcChecksums(pkt, addr)
+		}
+		_ = r.sendPacket(h, pkt, addr)
+		return
+	}
+
+	_ = r.sendPacket(h, pkt, addr)
+}
+
+func (r *Redirector) handleIPv6Packet(h windows.Handle, pkt []byte, addr *windivertAddress) {
+	parsed, ok := ParseIPv6TCP(pkt)
+	if !ok {
+		_ = r.sendPacket(h, pkt, addr)
+		return
+	}
+
+	// Ramo A: tráfego de saída IPv6 para portas 80 ou 443.
+	if parsed.DstPort == 80 || parsed.DstPort == 443 {
+		flowKey := FlowKey{
+			LocalAddr:  netip.AddrFrom16(parsed.SrcIP),
+			LocalPort:  parsed.SrcPort,
+			RemoteAddr: netip.AddrFrom16(parsed.DstIP),
+			RemotePort: parsed.DstPort,
+		}
+		if r.isSelfFlow(flowKey) {
+			_ = r.sendPacket(h, pkt, addr)
+			return
+		}
+
+		redirectPort := r.httpPort
+		if parsed.DstPort == 443 {
+			redirectPort = r.httpsPort
+		}
+
+		natKey := NATKey{
+			ClientAddr: netip.AddrFrom16(parsed.DstIP),
+			ClientPort: parsed.SrcPort,
+		}
+		r.nat.Put(natKey, NATEntry{
+			OrigDstAddr:  netip.AddrFrom16(parsed.DstIP),
+			OrigDstPort:  parsed.DstPort,
+			RedirectPort: redirectPort,
+		})
+
+		origSrcIP := parsed.SrcIP
+		origDstIP := parsed.DstIP
+		RewriteIPv6TCPSrc(pkt, origDstIP, parsed.SrcPort)
+		RewriteIPv6TCPDest(pkt, origSrcIP, redirectPort)
+		addr.clearOutbound()
+		r.calcChecksums(pkt, addr)
+		_ = r.sendPacket(h, pkt, addr)
+		return
+	}
+
+	// Ramo B: resposta IPv6 do proxy transparente (porta 18080/18443 -> cliente refletido).
+	if parsed.SrcPort == r.httpPort || parsed.SrcPort == r.httpsPort {
+		natKey := NATKey{
+			ClientAddr: netip.AddrFrom16(parsed.DstIP),
+			ClientPort: parsed.DstPort,
+		}
+		if entry, found := r.nat.Get(natKey); found && entry.OrigDstAddr.Is6() {
+			localIP := parsed.SrcIP
+			RewriteIPv6TCPSrc(pkt, entry.OrigDstAddr.As16(), entry.OrigDstPort)
+			RewriteIPv6TCPDest(pkt, localIP, parsed.DstPort)
+			addr.clearOutbound()
+			r.calcChecksums(pkt, addr)
+		}
+		_ = r.sendPacket(h, pkt, addr)
+		return
+	}
+
+	_ = r.sendPacket(h, pkt, addr)
 }
 
 func (r *Redirector) openHandle(filter string, layer uint32, priority int16, flags uint64) (windows.Handle, error) {
@@ -440,4 +566,135 @@ func (r *Redirector) closeHandle(h windows.Handle) error {
 		return callErr
 	}
 	return nil
+}
+
+// isSelfFlow verifica se o fluxo pertence ao PID do próprio agente.
+// Consulta primeiro o cache RAM populado pela camada WINDIVERT_LAYER_FLOW; quando o primeiro
+// SYN chega antes do evento assíncrono de fluxo, faz fallback síncrono via GetExtendedTcpTable
+// (iphlpapi.dll) e grava o PID no cache para eliminar corrida de inicialização de conexão.
+func (r *Redirector) isSelfFlow(key FlowKey) bool {
+	if pid, ok := r.flows.LookupPID(key); ok {
+		return pid == r.selfPID
+	}
+	var pid uint32
+	var ok bool
+	if key.LocalAddr.Is6() {
+		pid, ok = r.lookupIPv6TCPPID(key)
+	} else {
+		pid, ok = r.lookupIPv4TCPPID(key)
+	}
+	if ok {
+		r.flows.Set(key, pid)
+		return pid == r.selfPID
+	}
+	return false
+}
+
+const (
+	afInet                     = 2
+	afInet6                    = 23
+	tcpTableOwnerPIDConnection = 4
+	mibTCPRowOwnerPIDSize      = 24
+	mibTCP6RowOwnerPIDSize     = 56
+	errInsufficientBuffer      = 122
+)
+
+func (r *Redirector) lookupIPv4TCPPID(key FlowKey) (uint32, bool) {
+	if r.procGetTCPTable == nil || !key.LocalAddr.Is4() || !key.RemoteAddr.Is4() {
+		return 0, false
+	}
+	size := uint32(16 * 1024)
+	var buf []byte
+	for attempt := 0; attempt < 3; attempt++ {
+		buf = make([]byte, size)
+		ret, _, _ := r.procGetTCPTable.Call(
+			uintptr(unsafe.Pointer(&buf[0])),
+			uintptr(unsafe.Pointer(&size)),
+			0, // bOrder = FALSE
+			uintptr(afInet),
+			uintptr(tcpTableOwnerPIDConnection),
+			0,
+		)
+		if ret == 0 {
+			break
+		}
+		if ret == errInsufficientBuffer {
+			continue
+		}
+		return 0, false
+	}
+	if len(buf) < 4 {
+		return 0, false
+	}
+	numEntries := int(binary.LittleEndian.Uint32(buf[0:4]))
+	wantLocal := key.LocalAddr.As4()
+	wantRemote := key.RemoteAddr.As4()
+	for i := 0; i < numEntries; i++ {
+		off := 4 + i*mibTCPRowOwnerPIDSize
+		if off+mibTCPRowOwnerPIDSize > len(buf) {
+			break
+		}
+		localPort := binary.BigEndian.Uint16(buf[off+8 : off+10])
+		if localPort != key.LocalPort {
+			continue
+		}
+		remotePort := binary.BigEndian.Uint16(buf[off+16 : off+18])
+		if remotePort != key.RemotePort {
+			continue
+		}
+		if [4]byte(buf[off+4:off+8]) == wantLocal && [4]byte(buf[off+12:off+16]) == wantRemote {
+			return binary.LittleEndian.Uint32(buf[off+20 : off+24]), true
+		}
+	}
+	return 0, false
+}
+
+func (r *Redirector) lookupIPv6TCPPID(key FlowKey) (uint32, bool) {
+	if r.procGetTCPTable == nil || !key.LocalAddr.Is6() || !key.RemoteAddr.Is6() {
+		return 0, false
+	}
+	size := uint32(16 * 1024)
+	var buf []byte
+	for attempt := 0; attempt < 3; attempt++ {
+		buf = make([]byte, size)
+		ret, _, _ := r.procGetTCPTable.Call(
+			uintptr(unsafe.Pointer(&buf[0])),
+			uintptr(unsafe.Pointer(&size)),
+			0, // bOrder = FALSE
+			uintptr(afInet6),
+			uintptr(tcpTableOwnerPIDConnection),
+			0,
+		)
+		if ret == 0 {
+			break
+		}
+		if ret == errInsufficientBuffer {
+			continue
+		}
+		return 0, false
+	}
+	if len(buf) < 4 {
+		return 0, false
+	}
+	numEntries := int(binary.LittleEndian.Uint32(buf[0:4]))
+	wantLocal := key.LocalAddr.As16()
+	wantRemote := key.RemoteAddr.As16()
+	for i := 0; i < numEntries; i++ {
+		off := 4 + i*mibTCP6RowOwnerPIDSize
+		if off+mibTCP6RowOwnerPIDSize > len(buf) {
+			break
+		}
+		localPort := binary.BigEndian.Uint16(buf[off+20 : off+22])
+		if localPort != key.LocalPort {
+			continue
+		}
+		remotePort := binary.BigEndian.Uint16(buf[off+44 : off+46])
+		if remotePort != key.RemotePort {
+			continue
+		}
+		if [16]byte(buf[off:off+16]) == wantLocal && [16]byte(buf[off+24:off+40]) == wantRemote {
+			return binary.LittleEndian.Uint32(buf[off+52 : off+56]), true
+		}
+	}
+	return 0, false
 }

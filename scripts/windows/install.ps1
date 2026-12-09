@@ -59,13 +59,21 @@ function Set-HardenedAcl {
     }
     # Usa SIDs universais independentes de idioma do Windows:
     # *S-1-5-18 = NT AUTHORITY\SYSTEM | *S-1-5-32-544 = BUILTIN\Administrators (Administradores).
-    $icaclsArgs = @($Path, "/inheritance:r", "/grant:r", "*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F")
-    if ($Recurse) {
-        $icaclsArgs += "/T"
-    }
-    & icacls.exe @icaclsArgs | Out-Null
+    # Aplica /inheritance:r + (OI)(CI)F somente no diretorio; nunca combinar (OI)(CI) com /T
+    # porque arquivos nao aceitam flags de heranca de diretorio e ficariam com DACL vazia.
+    & icacls.exe $Path /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" | Out-Null
     if ($LASTEXITCODE -ne 0) {
         throw "Falha ao aplicar ACL restrita em '$Path' via icacls.exe."
+    }
+    if ($Recurse) {
+        $children = Get-ChildItem -LiteralPath $Path -Force -ErrorAction SilentlyContinue
+        if ($null -ne $children -and @($children).Count -gt 0) {
+            # Restaura heranca limpa em todos os subdiretorios e arquivos filhos a partir de $Path.
+            & icacls.exe (Join-Path $Path "*") /reset /T | Out-Null
+            if ($LASTEXITCODE -ne 0) {
+                throw "Falha ao propagar ACL herdada em '$Path' via icacls.exe /reset /T."
+            }
+        }
     }
 }
 
@@ -121,10 +129,10 @@ if ($null -ne $existingSvc -and $existingSvc.Status -ne [System.ServiceProcess.S
 Write-Host "[2/6] Preparando diretorios e aplicando ACLs restritas (SYSTEM + Administrators)..."
 $certsTargetDir = Join-Path $DataDir "certs"
 $logsTargetDir  = Join-Path $DataDir "logs"
-Set-HardenedAcl -Path $InstallDir
-Set-HardenedAcl -Path $DataDir
-Set-HardenedAcl -Path $certsTargetDir
-Set-HardenedAcl -Path $logsTargetDir
+New-Item -ItemType Directory -Path $certsTargetDir -Force | Out-Null
+New-Item -ItemType Directory -Path $logsTargetDir -Force | Out-Null
+Set-HardenedAcl -Path $InstallDir -Recurse
+Set-HardenedAcl -Path $DataDir -Recurse
 
 Write-Host "[3/6] Copiando binarios, Root CA e politica de bootstrap..."
 $targetBinary = Join-Path $InstallDir "oni-agent.exe"
@@ -132,8 +140,23 @@ Copy-Item -LiteralPath $resolvedBinary -Destination $targetBinary -Force
 
 foreach ($file in $winDivertFiles) {
     $candidate = Join-Path $winDivertSourceDir $file
+    $destFile = Join-Path $InstallDir $file
     if (Test-Path -LiteralPath $candidate) {
-        Copy-Item -LiteralPath $candidate -Destination (Join-Path $InstallDir $file) -Force
+        $needsCopy = $true
+        if (Test-Path -LiteralPath $destFile) {
+            $srcHash = (Get-FileHash -LiteralPath $candidate -Algorithm SHA256).Hash
+            $dstHash = (Get-FileHash -LiteralPath $destFile -Algorithm SHA256).Hash
+            if ($srcHash -eq $dstHash) {
+                $needsCopy = $false
+            } else {
+                # Se WinDivert64.sys estiver em uso pelo kernel, solicita parada do driver antes de substituir.
+                & sc.exe stop WinDivert 2>$null | Out-Null
+                Start-Sleep -Milliseconds 500
+            }
+        }
+        if ($needsCopy) {
+            Copy-Item -LiteralPath $candidate -Destination $destFile -Force
+        }
     }
 }
 
@@ -216,6 +239,24 @@ if (-not [string]::IsNullOrWhiteSpace($C2Token)) {
 # usuarios interativos (IU) e servicos (SU) possuem apenas permissao de consulta de status.
 $hardenedSDDL = "D:(A;;CCLCSWRPWPDTLOCRRC;;;SY)(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;BA)(A;;CCLCSWLOCRRC;;;IU)(A;;CCLCSWLOCRRC;;;SU)"
 Invoke-Sc -Arguments "sdset `"$ServiceName`" `"$hardenedSDDL`""
+
+# No modo transparente, o WinDivert reflete pacotes locais como entrada (Outbound=0) para
+# os listeners 18080/18443 do oni-agent.exe; cria regra de Firewall restrita ao binario e portas.
+$fwRuleName = "$ServiceName-Transparent-Proxy"
+if ($transparentMode) {
+    Get-NetFirewallRule -Name $fwRuleName -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue
+    New-NetFirewallRule `
+        -Name $fwRuleName `
+        -DisplayName "$DisplayName (Transparent Listeners 18080/18443)" `
+        -Direction Inbound `
+        -Action Allow `
+        -Protocol TCP `
+        -LocalPort 18080, 18443 `
+        -Program $targetBinary `
+        -Profile Any | Out-Null
+} else {
+    Get-NetFirewallRule -Name $fwRuleName -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue
+}
 
 Write-Host "[6/6] Iniciando servico '$ServiceName'..."
 Start-Service -Name $ServiceName

@@ -122,6 +122,18 @@ func (d *AsyncDispatcher) runIngestor(ctx context.Context) {
 }
 
 func (d *AsyncDispatcher) persistAlert(alert domain.SecurityAlert) {
+	// Registra telemetria local estritamente mascarada (nunca RawSecret nem SanitizedContext)
+	// para permitir auditoria operacional no arquivo --log-file mesmo com C2 habilitado.
+	d.logger.Info("dlp_alert",
+		"alert_id", alert.ID,
+		"action", alert.Action,
+		"username", alert.Username,
+		"hostname", alert.Hostname,
+		"url", alert.URL,
+		"rule_ids", alert.RuleIDs,
+		"masked_snippet", alert.MaskedSnippet,
+		"policy_version", alert.PolicyVersion,
+	)
 	if d.outbox == nil {
 		return
 	}

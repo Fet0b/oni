@@ -121,8 +121,8 @@ func main() {
 	maxPendingAlerts := flag.Int("max-pending-alerts", storage.DefaultMaxPendingAlerts, "Teto de alertas retidos offline no bbolt")
 
 	transparent := flag.Bool("transparent", false, "Ativa interceptação transparente portas 80/443 via WinDivert (Windows, requer Admin)")
-	transparentHTTPListen := flag.String("transparent-http-listen", "0.0.0.0:18080", "Endereço local de escuta transparente HTTP (porta 80)")
-	transparentHTTPSListen := flag.String("transparent-https-listen", "0.0.0.0:18443", "Endereço local de escuta transparente HTTPS/SNI (porta 443)")
+	transparentHTTPListen := flag.String("transparent-http-listen", ":18080", "Endereço local dual-stack de escuta transparente HTTP (porta 80)")
+	transparentHTTPSListen := flag.String("transparent-https-listen", ":18443", "Endereço local dual-stack de escuta transparente HTTPS/SNI (porta 443)")
 
 	serviceName := flag.String("service-name", winsvc.DefaultServiceName, "Nome do Serviço do Windows registrado no SCM")
 	logFile := flag.String("log-file", "", "Caminho opcional do arquivo de log estruturado (recomendado em Windows Service)")

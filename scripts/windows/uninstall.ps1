@@ -107,7 +107,9 @@ if ($shouldRemoveRootCA) {
     Write-Host "[3/4] Mantendo Root CA em Cert:\LocalMachine\Root."
 }
 
-Write-Host "[4/4] Limpando artefatos em '$InstallDir'..."
+Write-Host "[4/4] Limpando regra de firewall e artefatos em '$InstallDir'..."
+$fwRuleName = "$ServiceName-Transparent-Proxy"
+Get-NetFirewallRule -Name $fwRuleName -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue
 if (Test-Path -LiteralPath $InstallDir) {
     Remove-Item -LiteralPath $InstallDir -Recurse -Force
 }

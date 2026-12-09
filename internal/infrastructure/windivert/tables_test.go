@@ -171,3 +171,43 @@ func TestIPv4TCPPacketParseAndRewrite(t *testing.T) {
 		t.Fatal("expected truncated packet to be rejected")
 	}
 }
+
+func TestIPv6TCPPacketParseAndRewrite(t *testing.T) {
+	pkt := make([]byte, 60)
+	pkt[0] = 0x60 // IPv6
+	pkt[6] = 6    // NextHeader = TCP
+	src := netip.MustParseAddr("2804:1b3:adc0:e077::10").As16()
+	dst := netip.MustParseAddr("2606:4700:4408::ac40:9bd1").As16()
+	copy(pkt[8:24], src[:])
+	copy(pkt[24:40], dst[:])
+	binary.BigEndian.PutUint16(pkt[40:42], 54321)
+	binary.BigEndian.PutUint16(pkt[42:44], 443)
+	pkt[53] = 0x02 // SYN
+
+	parsed, ok := ParseIPv6TCP(pkt)
+	if !ok {
+		t.Fatal("expected valid IPv6/TCP packet")
+	}
+	if parsed.SrcIP != src || parsed.DstIP != dst || parsed.SrcPort != 54321 || parsed.DstPort != 443 {
+		t.Fatalf("unexpected parsed IPv6 fields: %+v", parsed)
+	}
+
+	// Reflexão para o proxy local (troca SrcIP <-> DstIP e porta destino -> 18443).
+	if !RewriteIPv6TCPSrc(pkt, dst, parsed.SrcPort) || !RewriteIPv6TCPDest(pkt, src, 18443) {
+		t.Fatal("IPv6 reflection rewrite failed")
+	}
+	after, ok := ParseIPv6TCP(pkt)
+	if !ok || after.SrcIP != dst || after.DstIP != src || after.DstPort != 18443 {
+		t.Fatalf("unexpected IPv6 packet after reflection: %+v", after)
+	}
+
+	// NextHeader diferente de TCP e pacote truncado devem ser rejeitados.
+	udpPkt := append([]byte(nil), pkt...)
+	udpPkt[6] = 17
+	if _, ok := ParseIPv6TCP(udpPkt); ok {
+		t.Fatal("expected IPv6 UDP packet to be rejected")
+	}
+	if _, ok := ParseIPv6TCP(pkt[:40]); ok {
+		t.Fatal("expected truncated IPv6 packet to be rejected")
+	}
+}

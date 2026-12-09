@@ -257,3 +257,51 @@ func RewriteIPv4TCPSrc(pkt []byte, newSrcIP [4]byte, newSrcPort uint16) bool {
 	binary.BigEndian.PutUint16(pkt[parsed.IHL:parsed.IHL+2], newSrcPort)
 	return true
 }
+
+// IPv6TCPPacket contém os campos extraídos de um pacote IPv6/TCP bruto (cabeçalho fixo de 40 bytes).
+type IPv6TCPPacket struct {
+	SrcIP   [16]byte
+	DstIP   [16]byte
+	SrcPort uint16
+	DstPort uint16
+	Flags   byte
+}
+
+// ParseIPv6TCP extrai endereços, portas e flags TCP de um pacote IPv6 sem cabeçalhos de extensão.
+func ParseIPv6TCP(pkt []byte) (IPv6TCPPacket, bool) {
+	if len(pkt) < 60 {
+		return IPv6TCPPacket{}, false
+	}
+	version := pkt[0] >> 4
+	// NextHeader (byte 6) == 6 indica TCP imediatamente após o cabeçalho fixo de 40 bytes.
+	if version != 6 || pkt[6] != 6 {
+		return IPv6TCPPacket{}, false
+	}
+	var out IPv6TCPPacket
+	copy(out.SrcIP[:], pkt[8:24])
+	copy(out.DstIP[:], pkt[24:40])
+	out.SrcPort = binary.BigEndian.Uint16(pkt[40:42])
+	out.DstPort = binary.BigEndian.Uint16(pkt[42:44])
+	out.Flags = pkt[53]
+	return out, true
+}
+
+// RewriteIPv6TCPDest reescreve IPv6 e porta de destino in-place.
+func RewriteIPv6TCPDest(pkt []byte, newDstIP [16]byte, newDstPort uint16) bool {
+	if _, ok := ParseIPv6TCP(pkt); !ok {
+		return false
+	}
+	copy(pkt[24:40], newDstIP[:])
+	binary.BigEndian.PutUint16(pkt[42:44], newDstPort)
+	return true
+}
+
+// RewriteIPv6TCPSrc reescreve IPv6 e porta de origem in-place.
+func RewriteIPv6TCPSrc(pkt []byte, newSrcIP [16]byte, newSrcPort uint16) bool {
+	if _, ok := ParseIPv6TCP(pkt); !ok {
+		return false
+	}
+	copy(pkt[8:24], newSrcIP[:])
+	binary.BigEndian.PutUint16(pkt[40:42], newSrcPort)
+	return true
+}
