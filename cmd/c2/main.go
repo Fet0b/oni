@@ -25,6 +25,7 @@ import (
 	"github.com/Fet0b/oni/internal/infrastructure/c2api"
 	"github.com/Fet0b/oni/internal/infrastructure/c2web"
 	"github.com/Fet0b/oni/internal/infrastructure/cache"
+	"github.com/Fet0b/oni/internal/infrastructure/promptparser"
 	"github.com/Fet0b/oni/internal/infrastructure/storage"
 	"github.com/Fet0b/oni/internal/infrastructure/storage/postgres"
 	"github.com/Fet0b/oni/internal/infrastructure/telegram"
@@ -141,7 +142,9 @@ func main() {
 		logger.Info("telegram integration disabled (TELEGRAM_BOT_TOKEN or TELEGRAM_ALLOWED_CHAT_IDS not set)")
 	}
 
-	ingestUC := application.NewIngestAlertUseCase(alertStore, alertSink, 256, logger).WithAudit(auditUC)
+	ingestUC := application.NewIngestAlertUseCase(alertStore, alertSink, 256, logger).
+		WithAudit(auditUC).
+		WithPromptExtractor(promptparser.NewDefaultRegistry())
 
 	var bgWG sync.WaitGroup
 	if alertSink != nil {

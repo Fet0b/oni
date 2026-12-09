@@ -349,3 +349,89 @@ func TestManagePolicyPreservesAndValidatesContextConfig(t *testing.T) {
 	}
 	assertPreserved("RemoveRule", p)
 }
+
+type stubPromptExtractor struct {
+	calls int
+	last  domain.PromptParseInput
+	res   domain.PromptParseResult
+}
+
+func (s *stubPromptExtractor) Extract(in domain.PromptParseInput) domain.PromptParseResult {
+	s.calls++
+	s.last = in
+	return s.res
+}
+
+func TestIngestAlertUseCaseGetDetail(t *testing.T) {
+	store := newMemAlertStore()
+	_, _ = store.SaveIdempotent(context.Background(), domain.SecurityAlert{
+		ID:               "evt-chatgpt",
+		URL:              "https://chatgpt.com/backend-api/f/conversation",
+		Hostname:         "WKS-01",
+		PolicyVersion:    "v1",
+		RuleIDs:          []string{"AWS"},
+		Action:           domain.DecisionBlock,
+		MaskedSnippet:    "AKIA****************",
+		SanitizedContext: `{"prompt":"texto"}`,
+	})
+	_, _ = store.SaveIdempotent(context.Background(), domain.SecurityAlert{
+		ID:            "evt-legacy",
+		URL:           "https://pastebin.com/raw/1",
+		Hostname:      "WKS-01",
+		PolicyVersion: "v1",
+		RuleIDs:       []string{"AWS"},
+		Action:        domain.DecisionBlock,
+		MaskedSnippet: "AKIA****************",
+	})
+
+	t.Run("extracts prompt when extractor configured and context present", func(t *testing.T) {
+		ext := &stubPromptExtractor{
+			res: domain.PromptParseResult{
+				Text:       "texto",
+				Mode:       domain.ParseModeSpecific,
+				ParserName: "chatgpt.com",
+			},
+		}
+		uc := NewIngestAlertUseCase(store, nil, 0, nil).WithPromptExtractor(ext)
+		detail, err := uc.GetDetail(context.Background(), "evt-chatgpt")
+		if err != nil {
+			t.Fatalf("GetDetail error: %v", err)
+		}
+		if ext.calls != 1 || ext.last.URL != "https://chatgpt.com/backend-api/f/conversation" {
+			t.Fatalf("extractor called %d times with %+v", ext.calls, ext.last)
+		}
+		if detail.Parsed.Mode != domain.ParseModeSpecific || detail.Parsed.ParserName != "chatgpt.com" || detail.Parsed.Text != "texto" {
+			t.Fatalf("unexpected detail.Parsed: %+v", detail.Parsed)
+		}
+	})
+
+	t.Run("nil extractor falls back to raw mode without error", func(t *testing.T) {
+		uc := NewIngestAlertUseCase(store, nil, 0, nil)
+		detail, err := uc.GetDetail(context.Background(), "evt-chatgpt")
+		if err != nil {
+			t.Fatalf("GetDetail error: %v", err)
+		}
+		if detail.Parsed.Mode != domain.ParseModeRaw || detail.Parsed.Text != "" {
+			t.Fatalf("expected raw mode, got %+v", detail.Parsed)
+		}
+	})
+
+	t.Run("legacy alert without SanitizedContext skips extractor and returns raw", func(t *testing.T) {
+		ext := &stubPromptExtractor{res: domain.PromptParseResult{Mode: domain.ParseModeGeneric, Text: "should-not-run"}}
+		uc := NewIngestAlertUseCase(store, nil, 0, nil).WithPromptExtractor(ext)
+		detail, err := uc.GetDetail(context.Background(), "evt-legacy")
+		if err != nil {
+			t.Fatalf("GetDetail legacy error: %v", err)
+		}
+		if ext.calls != 0 || detail.Parsed.Mode != domain.ParseModeRaw {
+			t.Fatalf("expected 0 extractor calls and raw mode, calls=%d parsed=%+v", ext.calls, detail.Parsed)
+		}
+	})
+
+	t.Run("unknown ID returns ErrAlertNotFound", func(t *testing.T) {
+		uc := NewIngestAlertUseCase(store, nil, 0, nil)
+		if _, err := uc.GetDetail(context.Background(), "missing"); !errors.Is(err, domain.ErrAlertNotFound) {
+			t.Fatalf("expected ErrAlertNotFound, got %v", err)
+		}
+	})
+}

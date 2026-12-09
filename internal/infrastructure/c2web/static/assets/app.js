@@ -41,6 +41,14 @@ let alertModalSecret = {
 
 let alertModalContextSeq = 0;
 
+let alertModalContextView = {
+  rawText: "",
+  parsedText: "",
+  parseMode: "raw",
+  parserName: "",
+  showingRaw: false,
+};
+
 const state = {
   token: "",
   activeTab: "overview",
@@ -632,6 +640,78 @@ function openAlertModal(alert) {
   $("alert-modal").classList.remove("hidden");
 }
 
+function resetAlertModalContextView() {
+  alertModalContextView = {
+    rawText: "",
+    parsedText: "",
+    parseMode: "raw",
+    parserName: "",
+    showingRaw: false,
+  };
+  const parseBadge = $("alert-context-parse-badge");
+  if (parseBadge) {
+    parseBadge.className = "badge badge-info hidden";
+    parseBadge.textContent = "";
+  }
+  const toggleBtn = $("alert-context-toggle-raw-btn");
+  if (toggleBtn) {
+    toggleBtn.classList.add("hidden");
+    toggleBtn.textContent = "Ver bruto";
+  }
+}
+
+function formatParseOriginLabel(parseMode, parserName) {
+  if (parseMode === "specific" && parserName) {
+    return `Extraído: ${parserName}`;
+  }
+  if (parseMode === "generic") {
+    return "Extraído: genérico";
+  }
+  return "Payload bruto";
+}
+
+function applyAlertContextView() {
+  const preEl = $("alert-context-pre");
+  const parseBadge = $("alert-context-parse-badge");
+  const toggleBtn = $("alert-context-toggle-raw-btn");
+  if (!preEl) return;
+
+  const hasParsed =
+    alertModalContextView.parseMode !== "raw" && alertModalContextView.parsedText !== "";
+  const showRaw = !hasParsed || alertModalContextView.showingRaw;
+  const textToShow = showRaw ? alertModalContextView.rawText : alertModalContextView.parsedText;
+
+  // Renderização estritamente segura via textContent (anti-XSS).
+  preEl.textContent = textToShow;
+  preEl.classList.toggle("hidden", !textToShow);
+
+  if (parseBadge) {
+    if (!textToShow) {
+      parseBadge.className = "badge badge-info hidden";
+      parseBadge.textContent = "";
+    } else if (showRaw) {
+      parseBadge.className = "badge badge-neutral";
+      parseBadge.textContent = "Payload bruto";
+    } else {
+      parseBadge.className = "badge badge-info";
+      parseBadge.textContent = formatParseOriginLabel(
+        alertModalContextView.parseMode,
+        alertModalContextView.parserName
+      );
+    }
+  }
+
+  if (toggleBtn) {
+    if (hasParsed && alertModalContextView.rawText) {
+      toggleBtn.classList.remove("hidden");
+      toggleBtn.textContent = alertModalContextView.showingRaw ? "Ver prompt extraído" : "Ver bruto";
+    } else {
+      toggleBtn.classList.add("hidden");
+      toggleBtn.textContent = "Ver bruto";
+    }
+  }
+}
+
 function renderAlertContextSection(alert) {
   alertModalContextSeq += 1;
   const reqSeq = alertModalContextSeq;
@@ -641,6 +721,7 @@ function renderAlertContextSection(alert) {
   const truncBadge = $("alert-context-truncated-badge");
   if (!statusEl || !preEl || !truncBadge) return;
 
+  resetAlertModalContextView();
   preEl.textContent = "";
   preEl.classList.add("hidden");
   truncBadge.classList.toggle("hidden", alert.context_truncated !== true);
@@ -661,8 +742,14 @@ function renderAlertContextSection(alert) {
       const truncated = detail && detail.context_truncated === true;
       truncBadge.classList.toggle("hidden", !truncated);
 
-      const text = detail && typeof detail.sanitized_context === "string" ? detail.sanitized_context : "";
-      if (!text) {
+      const rawText = detail && typeof detail.sanitized_context === "string" ? detail.sanitized_context : "";
+      const parsedText = detail && typeof detail.parsed_prompt === "string" ? detail.parsed_prompt : "";
+      const parseMode = detail && typeof detail.parse_mode === "string" ? detail.parse_mode : "raw";
+      const parserName = detail && typeof detail.parser_name === "string" ? detail.parser_name : "";
+      const displayText = parseMode !== "raw" && parsedText ? parsedText : rawText;
+
+      if (!displayText) {
+        resetAlertModalContextView();
         statusEl.className = "field-hint";
         statusEl.textContent =
           "Contexto de prompt indisponível (evento legado, binário ou captura desativada).";
@@ -670,15 +757,21 @@ function renderAlertContextSection(alert) {
         return;
       }
 
+      alertModalContextView = {
+        rawText,
+        parsedText,
+        parseMode,
+        parserName,
+        showingRaw: false,
+      };
       statusEl.className = "field-hint hidden";
       statusEl.textContent = "";
-      // Renderização estritamente segura via textContent (anti-XSS).
-      preEl.textContent = text;
-      preEl.classList.remove("hidden");
+      applyAlertContextView();
     })
     .catch((err) => {
       if (reqSeq !== alertModalContextSeq) return;
       if (handleAuthErrorIfApplicable(err)) return;
+      resetAlertModalContextView();
       statusEl.className = "alert-banner alert-danger";
       statusEl.textContent = err.message || "Falha ao carregar contexto sanitizado do Control Plane.";
       preEl.classList.add("hidden");
@@ -688,6 +781,7 @@ function renderAlertContextSection(alert) {
 function closeAlertModal() {
   clearAlertModalSecret();
   alertModalContextSeq += 1;
+  resetAlertModalContextView();
   const preEl = $("alert-context-pre");
   if (preEl) {
     preEl.textContent = "";
@@ -1415,6 +1509,10 @@ function bindEvents() {
 
   $("export-csv-btn").addEventListener("click", () => handleAuditedExport("csv"));
   $("export-json-btn").addEventListener("click", () => handleAuditedExport("json"));
+  $("alert-context-toggle-raw-btn").addEventListener("click", () => {
+    alertModalContextView.showingRaw = !alertModalContextView.showingRaw;
+    applyAlertContextView();
+  });
   $("alert-modal-close").addEventListener("click", closeAlertModal);
 
   // Política

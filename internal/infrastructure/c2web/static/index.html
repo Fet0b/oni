@@ -450,7 +450,11 @@
         <div id="alert-context-section" class="context-viewer-box">
           <div class="context-viewer-header">
             <strong class="small">Contexto Sanitizado do Prompt</strong>
-            <span id="alert-context-truncated-badge" class="badge badge-warn hidden">Truncado no limite da política</span>
+            <div class="context-viewer-controls">
+              <span id="alert-context-parse-badge" class="badge badge-info hidden"></span>
+              <span id="alert-context-truncated-badge" class="badge badge-warn hidden">Truncado no limite da política</span>
+              <button id="alert-context-toggle-raw-btn" type="button" class="btn btn-outline btn-sm hidden">Ver bruto</button>
+            </div>
           </div>
           <p id="alert-context-status" class="field-hint"></p>
           <pre id="alert-context-pre" class="context-viewer-pre hidden"></pre>

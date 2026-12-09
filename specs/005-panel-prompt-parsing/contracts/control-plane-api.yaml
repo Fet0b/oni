@@ -1,0 +1,204 @@
+openapi: 3.0.3
+info:
+  title: Oni Control Plane API (Extensão 005 — Parsing de Prompt no Painel)
+  version: 2.2.0
+  description: >
+    Extensão retrocompatível de `GET /api/v1/alerts/{id}` para entregar o prompt/mensagem
+    extraído pelo Control Plane (`parsed_prompt`, `parse_mode`, `parser_name`) junto ao
+    payload bruto sanitizado (`sanitized_context`) usado pelo botão "Ver bruto".
+servers:
+  - url: http://127.0.0.1:9090
+
+paths:
+  /api/v1/alerts/{id}:
+    get:
+      summary: Obtém detalhes do alerta com prompt extraído (quando possível) e payload bruto sanitizado
+      security:
+        - AdminBearer: []
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Detalhe do alerta com extração server-side e fallback bruto
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                example: no-store
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AlertDetailResponse"
+              examples:
+                chatgpt_specific:
+                  summary: Alerta de envio de prompt no ChatGPT com parsing específico bem-sucedido
+                  value:
+                    id: "evt-1796780001-1"
+                    timestamp: "2026-12-08T23:40:00Z"
+                    username: "CORP\\joao.silva"
+                    hostname: "WKS-ENG-01"
+                    url: "https://chatgpt.com/backend-api/f/conversation"
+                    policy_version: "2026-12-08-v1"
+                    rule_ids: ["AWS_KEY"]
+                    action: "block"
+                    masked_snippet: "AKIA****************"
+                    has_raw_secret: true
+                    has_context: true
+                    sanitized_context: "{\"action\":\"next\",\"messages\":[{\"id\":\"msg-1\",\"author\":{\"role\":\"user\"},\"content\":{\"content_type\":\"text\",\"parts\":[\"Analise esta chave AKIA**************** em producao\"]}}],\"model\":\"auto\"}"
+                    parsed_prompt: "Analise esta chave AKIA**************** em producao"
+                    parse_mode: "specific"
+                    parser_name: "chatgpt.com"
+                    context_truncated: false
+                chatgpt_telemetry_raw_fallback:
+                  summary: Evento de telemetria NDJSON do ChatGPT (turn-analytics) cai para modo bruto sem falso positivo
+                  value:
+                    id: "evt-1796782626-1"
+                    timestamp: "2026-12-08T23:40:26Z"
+                    username: "CORP\\joao.silva"
+                    hostname: "WKS-ENG-01"
+                    url: "https://chatgpt.com/ces/v1/t"
+                    policy_version: "2026-12-08-v1"
+                    rule_ids: ["CPF3"]
+                    action: "replace"
+                    masked_snippet: "80000000745"
+                    has_raw_secret: true
+                    has_context: true
+                    sanitized_context: "{\"request_id\":\"c04b1dff\",\"turn_analytics\":{\"first_input_to_submit_ms\":45453.{CPF}},\"message\":\"Turn exchange complete\",\"logger\":{\"name\":\"turn-analytics\"}}\n{\"status\":\"info\",\"message\":\"Turn latency observation\",\"logger\":{\"name\":\"turn-analytics\"}}"
+                    parse_mode: "raw"
+                    context_truncated: false
+                generic_fallback_parser:
+                  summary: Outra origem reconhecida pelo extrator genérico
+                  value:
+                    id: "evt-1796780002-2"
+                    timestamp: "2026-12-08T23:41:00Z"
+                    username: "CORP\\maria.souza"
+                    hostname: "WKS-ENG-02"
+                    url: "https://httpbin.org/post"
+                    policy_version: "2026-12-08-v1"
+                    rule_ids: ["CORP_PASS"]
+                    action: "alert_only"
+                    masked_snippet: "Minh*************"
+                    has_raw_secret: true
+                    has_context: true
+                    sanitized_context: "{\"message\":\"Teste com senha Minh*************\",\"meta\":1}"
+                    parsed_prompt: "Teste com senha Minh*************"
+                    parse_mode: "generic"
+                    parser_name: "generic"
+                    context_truncated: false
+                raw_fallback:
+                  summary: Payload truncado ou texto plano exibido em modo bruto
+                  value:
+                    id: "evt-1796780003-3"
+                    timestamp: "2026-12-08T23:42:00Z"
+                    username: "CORP\\carlos.lima"
+                    hostname: "WKS-ENG-03"
+                    url: "https://chatgpt.com/backend-api/f/conversation"
+                    policy_version: "2026-12-08-v1"
+                    rule_ids: ["AWS_KEY"]
+                    action: "block"
+                    masked_snippet: "AKIA****************"
+                    has_raw_secret: true
+                    has_context: true
+                    sanitized_context: "{\"action\":\"next\",\"messages\":[{\"author\":{\"role\":\"user\"},\"content\":{\"parts\":[\"texto truncado AKIA****************"
+                    parse_mode: "raw"
+                    context_truncated: true
+                legacy_without_context:
+                  summary: Alerta legado ou binário sem contexto capturado
+                  value:
+                    id: "evt-1796700000-1"
+                    timestamp: "2026-12-06T12:00:00Z"
+                    username: "CORP\\ana.costa"
+                    hostname: "WKS-ENG-04"
+                    url: "https://pastebin.com/api/api_post.php"
+                    policy_version: "2026-12-06-v1"
+                    rule_ids: ["AWS_KEY"]
+                    action: "block"
+                    masked_snippet: "AKIA****************"
+                    has_raw_secret: true
+                    has_context: false
+                    parse_mode: "raw"
+                    context_truncated: false
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+components:
+  securitySchemes:
+    AdminBearer:
+      type: http
+      scheme: bearer
+      description: Bearer token administrativo (`C2_ADMIN_TOKEN`). `C2_AGENT_TOKEN` é recusado com 403.
+
+  schemas:
+    AlertDetailResponse:
+      type: object
+      required:
+        - id
+        - timestamp
+        - username
+        - hostname
+        - url
+        - policy_version
+        - rule_ids
+        - action
+        - masked_snippet
+        - has_raw_secret
+        - has_context
+        - parse_mode
+        - context_truncated
+      properties:
+        id:
+          type: string
+        timestamp:
+          type: string
+          format: date-time
+        username:
+          type: string
+        hostname:
+          type: string
+        url:
+          type: string
+        policy_version:
+          type: string
+        rule_ids:
+          type: array
+          items:
+            type: string
+        action:
+          type: string
+          enum: [block, replace, alert_only]
+        masked_snippet:
+          type: string
+        has_raw_secret:
+          type: boolean
+        has_context:
+          type: boolean
+        sanitized_context:
+          type: string
+          description: Payload completo sanitizado (usado pelo fallback e pelo botão "Ver bruto").
+        parsed_prompt:
+          type: string
+          description: Prompt/mensagem extraído (omitido quando `parse_mode` é `raw`).
+        parse_mode:
+          type: string
+          enum: [specific, generic, raw]
+        parser_name:
+          type: string
+          description: Identificador do parser que extraiu o conteúdo (ex. `chatgpt.com`, `generic`).
+        context_truncated:
+          type: boolean
+
+  responses:
+    Unauthorized:
+      description: Bearer token ausente ou inválido
+    Forbidden:
+      description: Token de agente sem permissão administrativa
+    NotFound:
+      description: Alerta não encontrado

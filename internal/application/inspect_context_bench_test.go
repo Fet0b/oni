@@ -25,7 +25,7 @@ func newBenchmarkInspectUseCase(t testing.TB, captureContext bool) *InspectReque
 	return NewInspectRequestUseCase(&stubPolicyRepo{policy: pol}, &stubDispatcher{accept: false}, stubIdentity{user: `CORP\bench`, host: "WKS-BENCH"})
 }
 
-func BenchmarkInspectRequestAllow(b *testing.B) {
+func BenchmarkInspectRequestAllowWithContext(b *testing.B) {
 	uc := newBenchmarkInspectUseCase(b, true)
 	req := domain.InspectionRequest{
 		Host:        "api.openai.com",
@@ -81,7 +81,7 @@ func TestInspectRequestAllowZeroExtraContextAllocs(t *testing.T) {
 	}
 }
 
-func TestInspectRequestLatencyP95Under50ms(t *testing.T) {
+func TestInspectRequestContextLatencyP95Under50ms(t *testing.T) {
 	uc := newBenchmarkInspectUseCase(t, true)
 	allowReq := domain.InspectionRequest{
 		Host:        "api.openai.com",

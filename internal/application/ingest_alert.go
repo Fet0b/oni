@@ -23,17 +23,32 @@ var ErrInvalidExportFormat = errors.New("export format must be csv or json")
 // IngestAlertUseCase persiste alertas recebidos dos agentes de forma idempotente
 // no repositório central e notifica o sink SOC (Telegram) apenas para alertas inéditos.
 type IngestAlertUseCase struct {
-	store    domain.AlertStore
-	sink     domain.AlertSink
-	notifyCh chan domain.SecurityAlert
-	async    bool
-	logger   *slog.Logger
-	audit    *AuditUseCase
+	store     domain.AlertStore
+	sink      domain.AlertSink
+	notifyCh  chan domain.SecurityAlert
+	async     bool
+	logger    *slog.Logger
+	audit     *AuditUseCase
+	extractor domain.PromptExtractor
+}
+
+// AlertDetail agrupa o alerta completo carregado para o painel e o resultado da
+// extração opcional de prompt (específico -> genérico -> fallback bruto).
+type AlertDetail struct {
+	Alert  *domain.SecurityAlert
+	Parsed domain.PromptParseResult
 }
 
 // WithAudit habilita revelação e exportação auditadas (sem audit, ambas falham fechadas).
 func (uc *IngestAlertUseCase) WithAudit(audit *AuditUseCase) *IngestAlertUseCase {
 	uc.audit = audit
+	return uc
+}
+
+// WithPromptExtractor injeta o orquestrador de parsing por site usado exclusivamente
+// ao consultar os detalhes do alerta no Painel de Controle.
+func (uc *IngestAlertUseCase) WithPromptExtractor(extractor domain.PromptExtractor) *IngestAlertUseCase {
+	uc.extractor = extractor
 	return uc
 }
 
@@ -112,6 +127,30 @@ func (uc *IngestAlertUseCase) GetByID(ctx context.Context, id string) (*domain.S
 		return nil, domain.ErrAlertNotFound
 	}
 	return alert, nil
+}
+
+// GetDetail carrega o alerta pelo ID e executa o parsing de prompt sob demanda sobre
+// SanitizedContext usando a URL obrigatória de origem. Mantém GetByID intacto para
+// fluxos que não precisam de parsing (ex.: RevealAlert).
+func (uc *IngestAlertUseCase) GetDetail(ctx context.Context, id string) (*AlertDetail, error) {
+	alert, err := uc.GetByID(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	parsed := domain.PromptParseResult{Mode: domain.ParseModeRaw}
+	if uc.extractor != nil && strings.TrimSpace(alert.SanitizedContext) != "" {
+		parsed = uc.extractor.Extract(domain.PromptParseInput{
+			URL:     alert.URL,
+			Payload: alert.SanitizedContext,
+		})
+		if parsed.Mode == "" {
+			parsed.Mode = domain.ParseModeRaw
+		}
+	}
+	return &AlertDetail{
+		Alert:  alert,
+		Parsed: parsed,
+	}, nil
 }
 
 func normalizeAlertLimit(limit int) int {
